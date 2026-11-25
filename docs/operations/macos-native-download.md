@@ -1,6 +1,6 @@
 # macOS 经 SSH 远端文件下载 Runbook
 
-适用对象：DSH Client macOS 版，安装在 `.13`（`zcj123vdeMacBook-Air.local`，arm64）。目标是在 `.13` 连接 `.6` 的 DSH 时，把远端文件保存到本机：非图片文件卡菜单的「另存为…」走系统保存对话框；「下载」落到系统下载目录并自动避让重名。已用 257 MB debug APK 实测。
+适用对象：DSH Client macOS 版，安装在 `.13`（`zcj123vdeMacBook-Air.local`，arm64）。目标是在 `.13` 连接 `.6` 的 DSH 时，把远端文件保存到本机。官方菜单项随文件类型变化：有桌面桥接时 `canSaveAs=true`，图片文件卡额外暴露「下载」（`download` 模式，直接落系统下载目录并自动避让重名），非图片文件卡只暴露「另存为…」（`saveAs` 模式，走系统保存对话框）。两种模式均已实机验收（257 MB debug APK 走 `saveAs`、68 B PNG 走 `download`）。
 
 > 本能力只覆盖 macOS 客户端与 SSH 转发连接。直接模式（非 SSH 转发）连接不支持下载，返回明确错误。全程不修改任何 DSH 官方文件，`.6` 侧无需任何配合改动。
 
@@ -85,20 +85,32 @@ ZIP SHA-256:        95e233aad63683eb9d8a7e537f42ace60914215c6af3210e471cae37bfb1
 在 `.13` 连接真实 `.6` DSH，不用公开网页或编译结果替代：
 
 1. 打开节点页面后确认日志出现 `[dsh-download] bridge-installed`；没有该记录不得声称原生链路可用。该阶段可能重复出现（安装脚本 + 探针多次上报），重复本身不算异常；同时留意 `bridge-existing` / `bridge-install` 是安装期上报、`bridge-missing` / `ipc-unavailable` 才是失败。
-2. 非图片文件卡（本轮用 257 MB debug APK）菜单点「另存为…」，系统对话框选「下载」目录保存。
-3. 日志阶段应依次出现（2026-11-25 实测顺序。网页侧阶段经 `document.title` 通道由 Rust 轮询回显，
-   `save-ipc-start` 落盘位置滞后到 `dialog-start` 之后、`save-request` 常被下一个阶段覆盖而缺失，均属通道特性、不算乱序错误）：
-   `bridge-installed` → `command-start` → `identity-accepted` → `save-start` → `dialog-start` →
-   `save-ipc-start` → `dialog-selected` → `transfer-start` → `commit-complete` → `command-saved` → `save-ipc-saved`。
-4. 落盘核对（2026-11-25 实测）：`~/Downloads/app-universal-debug.apk`，**269164865 字节**，SHA-256
+2. 菜单项因文件类型而异（2026-11-25 实测；有桌面桥接时官方 `canSaveAs=true`）。与保存相关的菜单项：
+   - 图片文件卡：同时暴露「复制图片」「下载」「另存为…」。
+   - 非图片文件卡：只有「另存为…」。
+   「下载」走 `download` 模式（不弹系统对话框，直接落 `~/Downloads`）；「另存为…」走 `saveAs` 模式（系统保存对话框）。
+3. `download` 模式实测（本轮用 1x1 PNG 冒烟图）：点「下载」，日志阶段为
+   `command-start` → `identity-accepted` → `save-start` → `download-directory-ready` →
+   `transfer-start` → `save-ipc-start` → `commit-complete` → `command-saved` → `save-ipc-saved`。
+   该分支没有 `dialog-start` / `dialog-selected`（不经系统对话框）。落盘 `~/Downloads/dsh-download-smoke.png`，
+   **68 字节**，SHA-256 `431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460`，与 `.6` 源图
+   `/private/tmp/dsh-download-smoke.png`（68 字节、同哈希、PNG 1x1 8-bit gray+alpha）逐字节一致。
+   `save-ipc-start` 出现在 `transfer-start` 之后属 `document.title` 回显滞后特性，不算乱序。
+4. `saveAs` 模式实测（本轮用 257 MB debug APK）：点「另存为…」，系统对话框选「下载」目录保存，日志阶段为
+   `command-start` → `identity-accepted` → `save-start` → `dialog-start` → `save-ipc-start` →
+   `dialog-selected` → `transfer-start` → `commit-complete` → `command-saved` → `save-ipc-saved`。
+   网页侧阶段经 `document.title` 通道由 Rust 轮询回显，`save-ipc-start` 位置会滞后、`save-request` 常被下一个阶段覆盖而缺失，均属通道特性、不算乱序错误。
+   落盘核对：`~/Downloads/app-universal-debug.apk`，**269164865 字节**，SHA-256
    `344daffbe1884d22399f64ebc6e34e643c91a652227b79a5240bbcc563e631b0`，与 `.6` 源文件
-   `src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`（同字节数、同哈希）逐字节一致。
+   `src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`（同字节数、同哈希）一致。
    源文件重建后哈希会变：`56a3ec6e…` 是 11-23 旧 APK 的记录，11-24 重建后为 `344daffb…`；每轮以验收当下实测为准。
-5. 取消测试：再点一次「另存为…」并取消。取消发生在系统对话框阶段、先于 `transfer-start` 与 `NamedTempFile` 创建，实测阶段链为
+5. 取消测试（`saveAs` 分支）：再点一次「另存为…」并取消。取消发生在系统对话框阶段、先于 `transfer-start` 与 `NamedTempFile` 创建，实测阶段链为
    `command-start` → `identity-accepted` → `save-start` → `dialog-start` → `save-ipc-start` → `dialog-cancelled` → `command-cancelled` → `save-ipc-cancelled`，
-   无 `transfer-start`；取消后残留检查为 `ls -a ~/Downloads | grep dsh-download`，grep 退出码 1（无匹配）即无 `.dsh-download-*` 残留，上一轮保存的验收文件保留属预期（该列举是否可在 SSH 会话内执行受 TCC 限制，见下条）。
-   覆盖语义分模式：`download` 模式同名自动加序号、从不覆盖既有文件；`saveAs` 模式尊重系统对话框的替换确认——用户在对话框里确认替换后整体替换既有文件（2026-11-25 实测：同名确认替换了 11-18 的旧 APK）。
-6. TCC 注意：SSH 会话对 `~/Downloads` 的目录列举被 macOS TCC 拒绝（`ls` / `find` 报 Operation not permitted），但按路径直接读文件可用（2026-11-25 实测：SSH 会话内 `shasum -a 256 ~/Downloads/<文件名>` 成功）。落盘哈希可在 SSH 会话直接算；残留检查需要目录列举，请用户在 `.13` 本机执行 `ls -a ~/Downloads | grep dsh-download`（期望无输出）回传结果，或先在系统设置为 sshd 授予「下载文件夹」访问。
+   无 `transfer-start`。残留核对必须在 `.13` 本机终端用**锚定**命令（临时文件名形如 `.dsh-download-*`，以点开头）：
+   `ls -a ~/Downloads | grep '^\.dsh-download-'; echo "temp_residue=$?"` → 无匹配、`temp_residue=1`（grep 退出码 1 = 无临时残留）。
+   注意不能用未加锚点的 `grep dsh-download`：它会匹配已保存的 `dsh-download-smoke.png` 文件名本身，不能作为临时残留证据。
+   覆盖语义分模式：`download` 模式同名自动加序号、从不覆盖既有文件；`saveAs` 模式尊重系统对话框的替换确认——确认替换后整体替换既有文件（2026-11-25 实测：同名确认替换了 11-18 的旧 APK）。
+6. TCC 注意：SSH 会话对 `~/Downloads` 的目录列举被 macOS TCC 拒绝（`ls` / `find` 报 Operation not permitted），但按路径直接读文件可用（2026-11-25 实测：SSH 会话内 `shasum -a 256 ~/Downloads/<文件名>` 成功）。落盘哈希可在 SSH 会话直接算；残留核对需目录列举，请在 `.13` 本机终端执行 §5.5 的锚定 grep（本轮即如此取得权威结论），或先在系统设置为 sshd 授予「下载文件夹」访问。
 
 阶段排障：
 
@@ -107,18 +119,20 @@ ZIP SHA-256:        95e233aad63683eb9d8a7e537f42ace60914215c6af3210e471cae37bfb1
 - `command-error`（含「远端读取失败」）：远端 `cat` 非零退出——文件不存在、权限不足、SSH 配置或网络问题；错误信息不透出远端 stderr。
 - `command-identity-rejected` / `save-ipc-acl-rejected`：IPC ACL 拒绝（调用方不是已注册节点 WebView）。
 - 「当前连接不是 SSH 转发，无法下载」：直接模式连接发起的保存。
-- `dialog-cancelled` / `command-cancelled`：用户在系统对话框取消（预期路径）。
+- `dialog-cancelled` / `command-cancelled`：用户在系统对话框取消（预期路径，仅 `saveAs` 分支）。
+- `download-directory-ready`：`download` 模式的正常阶段（已定位系统下载目录），该分支没有 `dialog-start`/`dialog-selected`。
 - `owner-stale` / `owner-origin-changed` / `owner-origin-missing`：标签关闭、替换或入口 origin 变化后旧请求失效（预期保护，不应再落盘）。
 - `save-ipc-invalid` / `save-ipc-error` / `command-task-error`：IPC 返回异常或后台任务未完成，需结合 Rust 侧 stderr 排查。
 
 本轮验收记录（2026-11-25，v2 实机）：**完成**。
 
 - 安装：v2 包/安装记录见 §4；`.13` 主机按 §4.1 只读核对为 `zcj123vdeMacBook-Air.local` / arm64，当前二进制 `d225b141…`、客户端进程 PID 57897，哈希与 v2 ZIP 内二进制一致（本机由 ZIP 独立解包复核）。v1（`490e8cf2…`）因二次 provide 破坏整页启动已隔离，禁止再安装。
-- 保存：菜单「另存为…」→ 系统对话框选 `~/Downloads` → 落盘 `app-universal-debug.apk`，269164865 字节、SHA-256 `344daffb…`，与 `.6` 源文件逐字节一致；阶段链见 §5.3（`bridge-installed` 重复出现属正常）。
-- 取消：阶段链与无残留结论见 §5.5（无 `transfer-start`、grep 退出码 1 表示无 `.dsh-download-*` 残留）。
+- 下载（`download` 模式分支）：图片文件卡点「下载」→ 落盘 `~/Downloads/dsh-download-smoke.png`，68 字节、SHA-256 `431ced…`，与 `.6` 源图 `/private/tmp/dsh-download-smoke.png`（68 字节、同哈希）一致；阶段链见 §5.3（无对话框阶段）。
+- 保存（`saveAs` 模式分支）：非图片文件卡点「另存为…」→ 系统对话框选 `~/Downloads` → 落盘 `app-universal-debug.apk`，269164865 字节、SHA-256 `344daffb…`，与 `.6` 源文件一致；阶段链见 §5.4。
+- 取消：§5.5 阶段链无 `transfer-start`；`.13` 本机终端锚定核对 `ls -a ~/Downloads | grep '^\.dsh-download-'; echo "temp_residue=$?"` → `temp_residue=1`（grep 退出码 1 = 无临时残留），为权威结论。
 - 覆盖：`saveAs` 同名保存经系统对话框确认后整体替换既有文件（§5.5）。
 - 回归：`pnpm test` 70/70（12 个测试文件，`file-actions` 24/24）、`pnpm typecheck` 通过、`pnpm build` 通过、`cargo test --manifest-path src-tauri/Cargo.toml --lib` 为 49 passed / 2 ignored（2 个 ignored 为原有 opt-in 用例）。
-- 口径：以上为 v2 实机验收；编译与测试通过仍不等于验收通过（见 §7）。构建树对应关系见 §3「构建树口径」。
+- 口径：以上为 v2 实机验收；`download` 与 `saveAs` 两个分支均已覆盖，编译与测试通过仍不等于验收通过（见 §7）。构建树对应关系见 §3「构建树口径」。
 
 ## 6. 回滚
 
