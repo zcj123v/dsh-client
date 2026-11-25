@@ -1,6 +1,6 @@
 # macOS 经 SSH 远端文件下载 Runbook
 
-适用对象：DSH Client macOS 版，安装在 `.13`（`zcj123vdeMacBook-Air.local`，arm64）。目标是在 `.13` 连接 `.6` 的 DSH 时，把远端文件保存到本机。官方菜单项随文件类型变化：有桌面桥接时 `canSaveAs=true`，图片文件卡额外暴露「下载」（`download` 模式，直接落系统下载目录并自动避让重名），非图片文件卡只暴露「另存为…」（`saveAs` 模式，走系统保存对话框）。两种模式均已实机验收（257 MB debug APK 走 `saveAs`、68 B PNG 走 `download`）。
+适用对象：DSH Client macOS 版，安装在 `.13`（`zcj123vdeMacBook-Air.local`，arm64）。目标是在 `.13` 连接 `.6` 的 DSH 时，把远端文件保存到本机。官方菜单项随文件类型变化：有桌面桥接时 `canSaveAs=true`，图片文件卡额外暴露「下载」（`download` 模式，直接落系统下载目录并自动避让重名），非图片文件卡只暴露「另存为…」（`saveAs` 模式，走系统保存对话框）。`download` 与 `saveAs` 模式均已实机验收（见 v2 记录）；v3 又实测了含空格路径读取和传输中关闭标签后的子进程/临时文件回收（见 §5.7）。
 
 > 本能力只覆盖 macOS 客户端与 SSH 转发连接。直接模式（非 SSH 转发）连接不支持下载，返回明确错误。全程不修改任何 DSH 官方文件，`.6` 侧无需任何配合改动。
 
@@ -13,7 +13,7 @@
   - `ssh_read_args`：构造 `ssh [-F config] -o BatchMode=yes -o StrictHostKeyChecking=yes [-l user] <profile> -- cat -- '<quoted path>'`；`profile`/`user` 镜像 `policy::ssh_args` 的 safe 校验规则（未直接复用）。路径按 POSIX 单引号规则转义，因为 OpenSSH 会把远端参数拼成 shell 命令。
   - `stream_ssh_to_file`：spawn `ssh`，stdout 以固定大小缓冲显式读写到本地临时文件，并由 owner watchdog 在标签关闭/替换时杀死进程；读写失败时 kill + wait 回收；stderr 旁路线程通过 `io::copy` 排空到 sink，不积攒内容；远端非零退出报「远端读取失败」。
   - 保存对话框、下载目录、重名避让（不覆盖既有文件）、同目录 `.dsh-download-*` 临时文件、`sync_all` 后原子提交：macOS `renamex_np`，`download` 模式带 `RENAME_EXCL` 杜绝覆盖，`saveAs` 模式在系统对话框确认替换后普通重命名覆盖；失败或取消时临时文件随 `NamedTempFile` 析构删除。
-  - IPC ACL：`save_download` 只接受已注册节点 WebView 的调用（origin、窗口、generation 校验）；标签关闭、替换或新 generation 使 pending 保存失效并回收。
+  - IPC ACL：`save_download` 只接受已注册节点 WebView 的调用（origin、窗口、generation 校验）；标签关闭、替换、应用退出或新 generation 使 pending 保存失效，watchdog 终止并回收 SSH 子进程。
 - `src/file-actions.ts`：节点 WebView 的 `window.dshDesktop.fileActions` 桥接，及对官方 UI 包的挂钩（见 §2）。
 - `src-tauri/src/tabs.rs`、`src-tauri/src/lib.rs`：`Connections` 仅在 SSH tunnel ready 且内容 WebView 已创建/登记后记录 `SshTarget { profile, user, config }`；失败回滚、direct 模式与关闭时移除；WebView 注入与标签生命周期。
 - 测试：`tests/file-actions.test.ts`（桥接与挂钩行为）、`src-tauri/src/downloads.rs` `mod tests`（路径解析、SSH 参数、流式写入与非零退出、原子提交与 owner 失效）。
@@ -66,7 +66,21 @@ shasum -a 256 "DSH-Client-<版本>-<标签>-arm64.zip" \
    日志行形如 `[dsh-download] <stage>`，阶段名为固定集合，不含 URL、Cookie、token、文件内容或路径。
 8. 不注册自启；不重启、不干预 `.13` 上任何 DSH worker；不使用 `launchctl submit`。
 
-当前安装记录（2026-11-25，v2）：
+当前安装记录（2026-11-25，v3；下方 v2 记录保留为历史）：
+
+```text
+ZIP:   DSH-Client-0.4.1-macos-ssh-read-v3-arm64.zip
+ZIP SHA-256:        45e4c5b3f01469b6a82209a894d83f71c0f6daa09e73912a449fa844ee79b728
+二进制 SHA-256:      9f11e0cb799429e0e01600021ee42c9bcdfd384f3ba53b620ec5101aafdd10bf
+（版本 0.4.1，arm64，adhoc 未签名；构建提交 32b6751；ZIP 与安装二进制哈希均已核对）
+安装主机：           zcj123vdeMacBook-Air.local（arm64）
+运行 PID：           30080（安装验收时）
+回滚备份：           ~/Applications/DSH Client-0.4.1-before-ssh-read-v3-20261125.app
+旧版二进制 SHA-256： d225b14177b3b3de4307224217dce73471436bde0c7baf85696b4f77767b8f00
+诊断日志：           /tmp/dsh-download-diagnostic.log
+```
+
+v2 安装记录（历史）：
 
 ```text
 ZIP:   DSH-Client-0.4.1-macos-ssh-read-v2-arm64.zip
@@ -124,7 +138,7 @@ ZIP SHA-256:        95e233aad63683eb9d8a7e537f42ace60914215c6af3210e471cae37bfb1
 - `owner-stale` / `owner-origin-changed` / `owner-origin-missing`：标签关闭、替换或入口 origin 变化后旧请求失效（预期保护，不应再落盘）。
 - `save-ipc-invalid` / `save-ipc-error` / `command-task-error`：IPC 返回异常或后台任务未完成，需结合 Rust 侧 stderr 排查。
 
-本轮验收记录（2026-11-25，v2 实机）：**完成**。
+历史验收记录（2026-11-25，v2 实机；v3 更新见 §5.7）：**完成**。
 
 - 安装：v2 包/安装记录见 §4；`.13` 主机按 §4.1 只读核对为 `zcj123vdeMacBook-Air.local` / arm64，当前二进制 `d225b141…`、客户端进程 PID 57897，哈希与 v2 ZIP 内二进制一致（本机由 ZIP 独立解包复核）。v1（`490e8cf2…`）因二次 provide 破坏整页启动已隔离，禁止再安装。
 - 下载（`download` 模式分支）：图片文件卡点「下载」→ 落盘 `~/Downloads/dsh-download-smoke.png`，68 字节、SHA-256 `431ced…`，与 `.6` 源图 `/private/tmp/dsh-download-smoke.png`（68 字节、同哈希）一致；阶段链见 §5.3（无对话框阶段）。
@@ -134,12 +148,24 @@ ZIP SHA-256:        95e233aad63683eb9d8a7e537f42ace60914215c6af3210e471cae37bfb1
 - 回归：`pnpm test` 70/70（12 个测试文件，`file-actions` 24/24）、`pnpm typecheck` 通过、`pnpm build` 通过、`cargo test --manifest-path src-tauri/Cargo.toml --lib` 为 49 passed / 2 ignored（2 个 ignored 为原有 opt-in 用例）。
 - 口径：以上为 v2 实机验收；`download` 与 `saveAs` 两个分支均已覆盖，编译与测试通过仍不等于验收通过（见 §7）。构建树对应关系见 §3「构建树口径」。
 
+### 5.7 v3 实机验收：SSH 路径引用与关闭取消
+
+在 `.13` 安装 v3（构建提交 `32b6751`）后，按实际 source-of-truth 验证路径 quoting 和中途关闭清理：
+
+- **含空格路径保存**：远端 `/tmp/dsh download smoke space.txt` 经「另存为…」保存到 `.13`，落盘 **26 字节**，SHA-256 `694ec2849f03e13098948030e0e93d8e79bb5cb35dc348f69b47cf5346435dfc`。实际远端命令读取了完整路径，证明空格路径 quoting 生效。
+- **有效的中途关闭测试**：用户开始大 APK 的 `saveAs` 传输后，点击 Mac Mini 对应节点标签的关闭 `×`，并非仅切换到另一个标签。最终诊断阶段：
+  `command-start` → `identity-accepted` → `save-start` → `dialog-start` → `save-ipc-start` → `dialog-selected` → `transfer-start` → `owner-stale` → `transfer-error` → `command-error`。
+- 客户端侧核验：`pgrep -fl 'ssh.*cat --'` 无匹配；`.dsh-download-*` 临时文件已移除；客户端无打开的临时文件。用户在 `.13` 本机终端运行锚定检查：`ls -a ~/Downloads | grep '^\.dsh-download-'; echo "temp_residue=$?"`，无匹配且 `temp_residue=1`，确认无残留。
+- **无效的早期观察**：更早一次检查时用户仅切换标签，没有关闭正在传输的节点标签；该下载随后正常完成，不能当作取消/回收测试证据。上面的关闭 `×` 实测才是有效关闭取消验收。
+- 本次 v3 接受记录：ZIP SHA-256 `45e4c5b3f01469b6a82209a894d83f71c0f6daa09e73912a449fa844ee79b728`；安装二进制 SHA-256 `9f11e0cb799429e0e01600021ee42c9bcdfd384f3ba53b620ec5101aafdd10bf`；主机 `.13` arm64；验收 PID `30080`。客户端诊断日志 `/tmp/dsh-download-diagnostic.log`。
+- v3 全量回归：`pnpm test` 70/70；`pnpm typecheck` 通过；`pnpm build` 通过；`cargo test --manifest-path src-tauri/Cargo.toml --lib` 为 55 passed / 2 ignored。最终产品代码审核：scoped re-review PASS。
+
 ## 6. 回滚
 
 1. 正常退出客户端（同 §4.3）。先把当前版本整体移开留档——`mv` 到已存在的 `DSH Client.app` 目录内会变成嵌套，必须先移开：
-   `mv ~/Applications/"DSH Client.app" ~/Applications/"DSH Client-0.4.1-ssh-read-v2-rolled-back-<YYYYMMDD>.app"`。
-2. 换回备份：`mv ~/Applications/"DSH Client-0.4.1-before-ssh-read-v2-20261125.app" ~/Applications/"DSH Client.app"`。
-   v1 备份 `DSH Client-0.4.1-before-ssh-read-20261125.app` 与 v2 备份内容相同，可互换；`DSH Client-0.4.1-ssh-read-broken-20261125.app` 是破坏页面启动的 v1 构建，不得用于回滚或安装。
+   `mv ~/Applications/"DSH Client.app" ~/Applications/"DSH Client-0.4.1-ssh-read-v3-rolled-back-<YYYYMMDD>.app"`。
+2. 换回备份：`mv ~/Applications/"DSH Client-0.4.1-before-ssh-read-v3-20261125.app" ~/Applications/"DSH Client.app"`。
+   旧版备份 `DSH Client-0.4.1-before-ssh-read-v2-20261125.app` 与早期 `DSH Client-0.4.1-before-ssh-read-20261125.app` 内容相同，可作为历史替代备份；本次 v3 专用备份 SHA-256 见 §4。`DSH Client-0.4.1-ssh-read-broken-20261125.app` 是破坏页面启动的 v1 构建，不得用于回滚或安装。
 3. 启动旧版并核对 `Contents/MacOS/dsh-client` 的 SHA-256 与该备份的构建记录一致；不删除用户节点存储或 DSH 凭据。
 4. 用户已裁定 `.13` 不回滚到 stable 旧版：保留当前预览，直至下一个构建替换。
 
