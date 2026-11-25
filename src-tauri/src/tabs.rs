@@ -235,6 +235,11 @@ pub fn close(app: &tauri::AppHandle, id: &str) -> Result<(), String> {
         Ok(())
     };
     stop_tunnel(app, id);
+    {
+        let state = app.state::<Connections>();
+        let mut targets = state.ssh.lock().map_err(|_| "SSH 状态不可用")?;
+        downloads::remove_ssh_target(&mut targets, id);
+    }
     app.state::<Connections>()
         .window_tunnels
         .lock()
@@ -242,11 +247,6 @@ pub fn close(app: &tauri::AppHandle, id: &str) -> Result<(), String> {
         .remove(id);
     app.state::<Connections>()
         .urls
-        .lock()
-        .map_err(|_| "标签状态不可用")?
-        .remove(id);
-    app.state::<Connections>()
-        .ssh
         .lock()
         .map_err(|_| "标签状态不可用")?
         .remove(id);
@@ -357,6 +357,11 @@ pub async fn open_connection(
         .get(&record.id)
         .cloned()
         .ok_or("标签已关闭")?;
+    if record.mode != "ssh-forward" {
+        let state = app.state::<Connections>();
+        let mut targets = state.ssh.lock().map_err(|_| "SSH 状态不可用")?;
+        downloads::remove_ssh_target(&mut targets, &record.id);
+    }
     let needs_retry = record.mode == "ssh-forward"
         && app
             .state::<Connections>()
@@ -396,9 +401,15 @@ pub async fn open_connection(
         stop_tunnel(app, &record.id);
     }
     let mut pending: Option<TunnelAttempt> = None;
+    let mut ssh_target = None;
     let base = match record.mode.as_str() {
         "direct" => direct_url(record.url.as_deref().ok_or("缺少 DSH 地址")?)?,
         "ssh-forward" => {
+            app.state::<Connections>()
+                .ssh
+                .lock()
+                .map_err(|_| "SSH 状态不可用")?
+                .remove(&record.id);
             let port = local_port(&record.id);
             let reservation =
                 TcpListener::bind(("127.0.0.1", port)).map_err(|_| "本地转发端口被占用")?;
@@ -412,16 +423,11 @@ pub async fn open_connection(
                 port,
                 config.as_ref().and_then(|p| p.to_str()),
             )?;
-            // Recorded before the tunnel exists: save_download needs this
-            // endpoint to stream remote files over the same connection.
-            app.state::<Connections>()
-                .ssh
-                .lock()
-                .map_err(|_| "SSH 状态不可用")?
-                .insert(
-                    record.id.clone(),
-                    downloads::SshTarget { profile, user, config },
-                );
+            ssh_target = Some(downloads::SshTarget {
+                profile,
+                user,
+                config,
+            });
             let base = tauri::Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
             login_url(base.clone(), token.as_deref())?;
             ensure_active(&session)?;
@@ -438,7 +444,10 @@ pub async fn open_connection(
             let expected = child.clone();
             pending = Some(TunnelAttempt {
                 rollback: Some(Box::new(move || {
-                    stop_tunnel_state(&rollback_app.state::<Connections>(), &id, Some(&expected))
+                    stop_tunnel_state(&rollback_app.state::<Connections>(), &id, Some(&expected));
+                    if let Ok(mut targets) = rollback_app.state::<Connections>().ssh.lock() {
+                        downloads::remove_ssh_target(&mut targets, &id);
+                    }
                 })),
             });
             bind_pending_slot(&slot, &child)?;
@@ -529,6 +538,16 @@ pub async fn open_connection(
             .lock()
             .map_err(|_| "连接状态不可用")?
             .insert(record.id.clone(), base.clone());
+        if record.mode == "ssh-forward" {
+            app.state::<Connections>()
+                .ssh
+                .lock()
+                .map_err(|_| "SSH 状态不可用")?
+                .insert(
+                    record.id.clone(),
+                    ssh_target.take().ok_or("SSH 状态不可用")?,
+                );
+        }
         if let Some(guard) = pending.as_mut() {
             guard.commit();
         }

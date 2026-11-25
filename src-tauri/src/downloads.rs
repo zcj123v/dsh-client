@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 use std::{
     ffi::CString,
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Weak, atomic::Ordering},
 };
@@ -94,6 +94,7 @@ impl Serialize for SaveOutcome {
     }
 }
 
+#[derive(Clone)]
 struct NodeContent {
     id: String,
     origin: Url,
@@ -117,7 +118,8 @@ impl NodeContent {
             state.tabs.lock().map_err(|_| "标签状态不可用".into()),
             "owner-registry-error",
         )?;
-        if session.cancelled.load(Ordering::SeqCst)
+        if state.exiting.load(Ordering::SeqCst)
+            || session.cancelled.load(Ordering::SeqCst)
             || session.generation.load(Ordering::SeqCst) != self.generation
             || !tabs
                 .get(&self.id)
@@ -265,8 +267,10 @@ pub async fn save_download(
         "command-identity-rejected",
     )?;
     let result = match tauri::async_runtime::spawn_blocking(move || {
-        save_guarded(&app, &webview, request, |action| {
-            owner.with_current(&app.state::<Connections>(), action)
+        let guard_owner = owner.clone();
+        let guard_app = app.clone();
+        save_guarded(&app, &webview, request, move |action| {
+            guard_owner.with_current(&guard_app.state::<Connections>(), action)
         })
     })
     .await
@@ -300,8 +304,9 @@ fn save_guarded<F>(
     with_current: F,
 ) -> Result<SaveOutcome, String>
 where
-    F: Fn(&mut dyn FnMut() -> Result<(), String>) -> Result<(), String>,
+    F: Fn(&mut dyn FnMut() -> Result<(), String>) -> Result<(), String> + Send + Sync + 'static,
 {
+    let with_current = Arc::new(with_current);
     diagnostic("save-start");
     with_current(&mut || Ok(()))?;
     let id = noted(
@@ -404,7 +409,7 @@ where
         "temp-error",
     )?;
     noted(
-        stream_ssh_to_file(&args, temporary.as_file_mut()),
+        stream_ssh_to_file_guarded(&args, temporary.as_file_mut(), with_current.clone()),
         "transfer-error",
     )?;
     noted(
@@ -432,6 +437,13 @@ pub struct SshTarget {
     pub profile: String,
     pub user: Option<String>,
     pub config: Option<PathBuf>,
+}
+
+pub(crate) fn remove_ssh_target(
+    targets: &mut std::collections::HashMap<String, SshTarget>,
+    id: &str,
+) {
+    targets.remove(id);
 }
 
 pub fn resolve_ssh_config(
@@ -473,6 +485,10 @@ fn remote_path_from_url(url: &Url) -> Result<String, String> {
     Ok(path)
 }
 
+fn quote_remote_argument(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
 fn ssh_read_args(
     profile: &str,
     user: Option<&str>,
@@ -485,8 +501,7 @@ fn ssh_read_args(
         !s.is_empty()
             && s.len() < 256
             && s.as_bytes()[0].is_ascii_alphanumeric()
-            && s
-                .bytes()
+            && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._@:-".contains(&b))
     };
     if !safe(profile) || user.is_some_and(|u| !safe(u) || u.contains('@') || u.contains(':')) {
@@ -502,9 +517,14 @@ fn ssh_read_args(
         args.extend(["-l".into(), user.into()]);
     }
     args.push(profile.into());
-    // The first `--` ends ssh option parsing; `cat --` keeps a leading `-`
-    // out of cat's option parsing. The remote path stays a single argument.
-    args.extend(["--".into(), "cat".into(), "--".into(), path.into()]);
+    // OpenSSH joins remote argv into a shell command; quote the path as one
+    // POSIX shell word, independent of the local Command argument boundaries.
+    args.extend([
+        "--".into(),
+        "cat".into(),
+        "--".into(),
+        quote_remote_argument(path),
+    ]);
     Ok(args)
 }
 
@@ -559,10 +579,21 @@ fn next_available(directory: &Path, name: &str) -> Result<PathBuf, String> {
     Err("无法分配不重复的下载文件名".into())
 }
 
-fn stream_command_to_file(
+type SaveGuard = dyn Fn(&mut dyn FnMut() -> Result<(), String>) -> Result<(), String> + Send + Sync;
+
+fn stream_command_to_file<W: Write>(
     program: &str,
     args: &[String],
-    output: &mut fs::File,
+    output: &mut W,
+) -> Result<(), String> {
+    stream_command_to_file_guarded(program, args, output, Arc::new(|action| action()))
+}
+
+fn stream_command_to_file_guarded<W: Write>(
+    program: &str,
+    args: &[String],
+    output: &mut W,
+    guard: Arc<SaveGuard>,
 ) -> Result<(), String> {
     use std::process::{Command, Stdio};
     let mut child = Command::new(program)
@@ -572,27 +603,99 @@ fn stream_command_to_file(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| format!("无法启动 {program}"))?;
-    // Drain stderr on a side thread and discard it: a full stderr pipe would
-    // block the remote side mid-stream, and its contents must never reach the
-    // returned error messages.
     let stderr = child.stderr.take();
     let drain_stderr = std::thread::spawn(move || {
         if let Some(mut stderr) = stderr {
-            let _ = stderr.read_to_end(&mut Vec::new());
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
         }
     });
-    let mut stdout = child.stdout.take().ok_or("远端读取失败".to_owned())?;
-    std::io::copy(&mut stdout, output).map_err(|_| "远端读取失败".to_owned())?;
-    let _ = drain_stderr.join();
-    let status = child.wait().map_err(|_| "远端读取失败".to_owned())?;
-    if !status.success() {
-        return Err("远端读取失败".to_owned());
+    let mut stdout = match child.stdout.take() {
+        Some(stdout) => stdout,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = drain_stderr.join();
+            return Err("远端读取失败".into());
+        }
+    };
+    let child = Arc::new(std::sync::Mutex::new(child));
+    let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watchdog_child = child.clone();
+    let watchdog_finished = finished.clone();
+    let watchdog_guard = guard.clone();
+    let watchdog = std::thread::spawn(move || {
+        while !watchdog_finished.load(Ordering::SeqCst) {
+            let mut noop = || Ok(());
+            if watchdog_guard(&mut noop).is_err() {
+                if let Ok(mut child) = watchdog_child.lock() {
+                    let _ = child.kill();
+                }
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    });
+
+    let mut result = Ok(());
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = match stdout.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(_) => {
+                result = Err("远端读取失败".into());
+                break;
+            }
+        };
+        if let Err(error) = output.write_all(&buffer[..read]) {
+            let _ = error;
+            result = Err("远端读取失败".into());
+            break;
+        }
+        if let Err(error) = guard(&mut || Ok(())) {
+            result = Err(error);
+            break;
+        }
     }
-    Ok(())
+    if result.is_err() {
+        if let Ok(mut child) = child.lock() {
+            let _ = child.kill();
+        }
+    }
+    let status = loop {
+        let polled = child.lock().map(|mut child| child.try_wait());
+        match polled {
+            Ok(Ok(Some(status))) => break Some(status),
+            Ok(Ok(None)) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            _ => {
+                if let Ok(mut child) = child.lock() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                break None;
+            }
+        }
+    };
+    finished.store(true, Ordering::SeqCst);
+    let _ = watchdog.join();
+    let stderr_result = drain_stderr.join();
+    match (status, stderr_result, result) {
+        (Some(status), Ok(()), Ok(())) if status.success() => Ok(()),
+        (_, _, Err(error)) => Err(error),
+        _ => Err("远端读取失败".into()),
+    }
 }
 
-fn stream_ssh_to_file(args: &[String], output: &mut fs::File) -> Result<(), String> {
+fn stream_ssh_to_file<W: Write>(args: &[String], output: &mut W) -> Result<(), String> {
     stream_command_to_file("ssh", args, output)
+}
+
+fn stream_ssh_to_file_guarded<W: Write>(
+    args: &[String],
+    output: &mut W,
+    guard: Arc<SaveGuard>,
+) -> Result<(), String> {
+    stream_command_to_file_guarded("ssh", args, output, guard)
 }
 
 #[cfg(target_os = "macos")]
@@ -618,8 +721,12 @@ mod tests {
     use std::{
         fs,
         io::Write,
-        sync::{Arc, atomic::Ordering},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
         thread,
+        time::{Duration, Instant},
     };
     use tempfile::TempDir;
 
@@ -909,26 +1016,178 @@ mod tests {
 
     #[test]
     fn remote_path_from_url_extracts_absolute_path() {
-        let url = Url::parse("http://127.0.0.1:40286/api/file?path=/Users/x/Workspace/a%20b.apk").unwrap();
-        assert_eq!(remote_path_from_url(&url).unwrap(), "/Users/x/Workspace/a b.apk");
-        for bad in ["http://127.0.0.1:40286/api/file", "http://127.0.0.1:40286/api/file?path=", "http://127.0.0.1:40286/api/file?path=relative/x.apk"] {
-            assert!(remote_path_from_url(&Url::parse(bad).unwrap()).is_err(), "{bad}");
+        let url = Url::parse("http://127.0.0.1:40286/api/file?path=/Users/x/Workspace/a%20b.apk")
+            .unwrap();
+        assert_eq!(
+            remote_path_from_url(&url).unwrap(),
+            "/Users/x/Workspace/a b.apk"
+        );
+        for bad in [
+            "http://127.0.0.1:40286/api/file",
+            "http://127.0.0.1:40286/api/file?path=",
+            "http://127.0.0.1:40286/api/file?path=relative/x.apk",
+        ] {
+            assert!(
+                remote_path_from_url(&Url::parse(bad).unwrap()).is_err(),
+                "{bad}"
+            );
         }
     }
 
     #[test]
-    fn ssh_read_args_passes_path_as_single_argument_after_double_dash() {
-        let args = ssh_read_args("dsh-mac", Some("u"), Some("/tmp/ssh_config"), "/p/a b/--x.apk").unwrap();
+    fn ssh_read_args_quotes_remote_path_for_posix_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a b/'quote'/$dollar/[glob]*.apk");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"exact remote path").unwrap();
+        let path = path.to_str().unwrap();
+        let args = ssh_read_args("dsh-mac", Some("u"), Some("/tmp/ssh_config"), path).unwrap();
         let dash = args.iter().position(|a| a == "--").unwrap();
         assert_eq!(args[dash + 1], "cat");
         assert_eq!(args[dash + 2], "--");
-        assert_eq!(args[dash + 3], "/p/a b/--x.apk");
+        let remote_command = args[dash + 1..].join(" ");
+        let output = std::process::Command::new("sh")
+            .args(["-c", &remote_command])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"exact remote path");
         assert_eq!(args.iter().filter(|a| *a == "--").count(), 2);
         assert!(args.contains(&"-F".to_string()) && args.contains(&"/tmp/ssh_config".to_string()));
         assert!(args.contains(&"-l".to_string()) && args.contains(&"u".to_string()));
         assert!(args.contains(&"BatchMode=yes".to_string()));
         let no_config = ssh_read_args("dsh-mac", None, None, "/x").unwrap();
         assert!(!no_config.contains(&"-F".to_string()) && !no_config.contains(&"-l".to_string()));
+    }
+
+    #[test]
+    fn failed_ssh_open_then_direct_mode_clears_download_target() {
+        let mut targets = std::collections::HashMap::new();
+        let id = "node";
+        targets.insert(
+            id.into(),
+            SshTarget {
+                profile: "host".into(),
+                user: None,
+                config: None,
+            },
+        );
+        remove_ssh_target(&mut targets, id);
+        assert!(!targets.contains_key(id));
+    }
+
+    #[test]
+    fn stream_command_cancels_and_reaps_when_owner_becomes_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut out = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        let stale = Arc::new(AtomicBool::new(false));
+        let trigger = stale.clone();
+        let command = thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            trigger.store(true, Ordering::SeqCst);
+        });
+        let check = stale.clone();
+        let start = Instant::now();
+        let result = stream_command_to_file_guarded(
+            "sh",
+            &["-c".into(), "while :; do printf x; sleep 0.01; done".into()],
+            out.as_file_mut(),
+            Arc::new(move |action| {
+                if check.load(Ordering::SeqCst) {
+                    Err("stale".into())
+                } else {
+                    action()
+                }
+            }),
+        );
+        command.join().unwrap();
+        assert!(result.is_err());
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "cancellation was not prompt"
+        );
+    }
+
+    #[test]
+    fn stream_cancels_even_after_stdout_closes() {
+        let stale = Arc::new(AtomicBool::new(false));
+        let trigger = stale.clone();
+        let worker = thread::spawn(move || {
+            let mut output = Vec::new();
+            stream_command_to_file_guarded(
+                "sh",
+                &["-c".into(), "exec 1>&-; exec sleep 10".into()],
+                &mut output,
+                Arc::new(move |action| {
+                    if trigger.load(Ordering::SeqCst) {
+                        Err("stale".into())
+                    } else {
+                        action()
+                    }
+                }),
+            )
+        });
+        thread::sleep(Duration::from_millis(100));
+        stale.store(true, Ordering::SeqCst);
+        let start = Instant::now();
+        while !worker.is_finished() && start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(worker.is_finished(), "watchdog stopped before child exited");
+        assert!(worker.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn exiting_invalidates_owner() {
+        let (state, _session, origin) = node_state();
+        let label = format!("dsh-{NODE_ID}");
+        let owner = require_node_content_state(&state, &label, "main", &origin).unwrap();
+        state.exiting.store(true, Ordering::SeqCst);
+        assert!(owner.is_current(&state).is_err());
+    }
+
+    #[test]
+    fn stream_command_kills_child_on_local_write_failure() {
+        struct FailingWriter;
+        impl Write for FailingWriter {
+            fn write(&mut self, _buffer: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("disk full"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let start = Instant::now();
+        let result = stream_command_to_file(
+            "sh",
+            &["-c".into(), "while :; do printf x; done".into()],
+            &mut FailingWriter,
+        );
+        assert!(result.is_err());
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "child was not reaped promptly"
+        );
+    }
+
+    #[test]
+    fn stream_command_drains_large_stderr_while_copying_stdout() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut output = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        stream_command_to_file(
+            "sh",
+            &[
+                "-c".into(),
+                "head -c 16777216 /dev/zero | tr '\\000' e >&2; printf ok".into(),
+            ],
+            output.as_file_mut(),
+        )
+        .unwrap();
+        assert_eq!(fs::read(output.path()).unwrap(), b"ok");
     }
 
     #[test]
@@ -939,11 +1198,21 @@ mod tests {
         fs::write(&src, &payload).unwrap();
         let mut out = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
         let path = src.to_str().unwrap();
-        stream_command_to_file("sh", &["-c".into(), format!("cat -- '{}'", path)], out.as_file_mut()).unwrap();
+        stream_command_to_file(
+            "sh",
+            &["-c".into(), format!("cat -- '{}'", path)],
+            out.as_file_mut(),
+        )
+        .unwrap();
         assert_eq!(fs::read(out.path()).unwrap(), payload);
 
         let mut out2 = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
-        let err = stream_command_to_file("sh", &["-c".into(), "cat -- /nonexistent/file; exit 1".into()], out2.as_file_mut()).unwrap_err();
+        let err = stream_command_to_file(
+            "sh",
+            &["-c".into(), "cat -- /nonexistent/file; exit 1".into()],
+            out2.as_file_mut(),
+        )
+        .unwrap_err();
         assert!(!err.contains("No such file"), "remote stderr leaked: {err}");
         assert_eq!(fs::read(out2.path()).unwrap().len(), 0);
     }

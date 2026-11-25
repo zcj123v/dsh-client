@@ -1,7 +1,7 @@
 # macOS 经 SSH 读取远端文件的设计
 
 日期：2026-11-25
-状态：待用户批准
+状态：已实现；最终修复完成，待集成复核
 取代：`2026-11-23-macos-native-download-design.md` 中的 HTTP Range 下载路径
 
 ## 背景与原因
@@ -29,7 +29,7 @@
 
 - 不做 `realpath` 往返和前缀比对。路径由网页传入，客户端直接交给 SSH 读取。
 - 不做路径白名单、命令名白名单或工作区根目录读取。
-- SSH 调用仍用参数数组、路径经 `--` 传入，这是避免路径含空格或特殊字符时出错，不是安全措施。
+- SSH 调用仍用参数数组；由于 OpenSSH 会将远端参数拼成 shell 命令，路径需按 POSIX shell 单引号规则转义（嵌入单引号按 POSIX shell 拼接规则转义 `'"'"'`），并由 `cat --` 避免前导短横线被解析为选项。这不是安全措施。
 - 保留外部边界：SSH 隧道仍绑定回环、DSH 仍有登录认证、`.6` 的 `authorized_keys` 不因本设计改动。
 
 ## 非目标
@@ -65,7 +65,7 @@
 ### SSH 调用
 
 - 复用该连接已有的 SSH 配置（`sshConfig`、`sshProfile`、`sshUser`），不新增密钥。
-- 用 `Command::new("ssh")` 加参数数组，路径通过 `--` 之后的单独参数传入。
+- 用 `Command::new("ssh")` 加参数数组；OpenSSH 会将远端参数拼为 shell 命令，因此路径需按 POSIX shell 单引号规则正确转义，并通过 `cat --` 保护前导短横线。
 - 直接模式（非 SSH 转发）的连接没有 SSH 配置，不支持下载，返回明确错误。
 
 ### 本地保存
@@ -82,7 +82,7 @@
 
 已用真实官方 bundle 在本地验证：`source.read` 零次调用，`url`、`name`、`mode` 原样传递。
 
-依赖的官方形态只有两点：`factory` 返回 `{apply}`，`apply` 通过 `ctx.provide('fileActions', …)` 注册。若 DSH 升级后这两点变化，挂钩失效，下载退回官方行为（小文件可用、大文件报错），不会影响其他功能。
+依赖的官方形态只有两点：`factory` 返回 `{apply}`，`apply` 通过 `ctx.provide('fileActions', …)` 注册。若 DSH 升级后这两点变化，挂钩失效，下载退回官方行为；官方预读产生 `blob:` URL 后，原生桥接会拒绝该 URL，因此下载也可能失败，不保证小文件可用，不会影响其他功能。
 
 ## 可更新性（用户要求）
 
@@ -98,10 +98,10 @@
 
 ## 待确认事项
 
-无。挂钩点已验证，`.13` 预览版按用户要求不回滚。
+无待用户确认事项。最终修复补入 SSH 路径 POSIX shell 转义、可取消且会回收子进程的流式复制、stderr 丢弃排空及失败回滚清理；自动化回归通过。macOS 客户端实机运行验收仍是发布前检查，本次未部署。
 
 ## 既有材料
 
 - `.6` 官方包备份：`~/.local/share/dsh-fleet/runtime-backups/dsh-client-ui-file-actions-0.2.2-rc.3-before-download-stream`
 - `.13` 回滚备份：`~/Applications/DSH Client-0.4.1-before-cookie-fix-20261124.app`
-- 已写但尚未提交的 runbook：`docs/operations/macos-native-download.md`，需按本设计更新。
+- 已提交并随最终修复更新的 runbook：`docs/operations/macos-native-download.md`。历史 v2 验收证据只适用于当时二进制，并不等同于本次修复的实机验收。最终修复报告位于工作区忽略的 `.superpowers/sdd/2026-11-25-macos-ssh-file-read/final-fix-report.md`。

@@ -10,12 +10,12 @@
 
 - `src-tauri/src/downloads.rs`
   - `remote_path_from_url`：从 `api/file?path=<绝对路径>` 解析远端路径，空值或相对路径报「远端路径无效」。
-  - `ssh_read_args`：构造 `ssh [-F config] -o BatchMode=yes -o StrictHostKeyChecking=yes [-l user] <profile> -- cat -- <path>`；`profile`/`user` 镜像 `policy::ssh_args` 的 safe 校验规则（未直接复用）。路径作为 `--` 之后的独立参数传递，只为避免路径含空格或特殊字符时出错。
-  - `stream_ssh_to_file`：spawn `ssh`，stdout 用 `std::io::copy` 流式写入本地临时文件（固定大小拷贝缓冲，内存不随文件大小增长）；stderr 由旁路线程排空后丢弃（既避免 stderr 管道写满阻塞传输，也不把远端内容带进错误信息）；远端非零退出报「远端读取失败」。
+  - `ssh_read_args`：构造 `ssh [-F config] -o BatchMode=yes -o StrictHostKeyChecking=yes [-l user] <profile> -- cat -- '<quoted path>'`；`profile`/`user` 镜像 `policy::ssh_args` 的 safe 校验规则（未直接复用）。路径按 POSIX 单引号规则转义，因为 OpenSSH 会把远端参数拼成 shell 命令。
+  - `stream_ssh_to_file`：spawn `ssh`，stdout 以固定大小缓冲显式读写到本地临时文件，并由 owner watchdog 在标签关闭/替换时杀死进程；读写失败时 kill + wait 回收；stderr 旁路线程通过 `io::copy` 排空到 sink，不积攒内容；远端非零退出报「远端读取失败」。
   - 保存对话框、下载目录、重名避让（不覆盖既有文件）、同目录 `.dsh-download-*` 临时文件、`sync_all` 后原子提交：macOS `renamex_np`，`download` 模式带 `RENAME_EXCL` 杜绝覆盖，`saveAs` 模式在系统对话框确认替换后普通重命名覆盖；失败或取消时临时文件随 `NamedTempFile` 析构删除。
   - IPC ACL：`save_download` 只接受已注册节点 WebView 的调用（origin、窗口、generation 校验）；标签关闭、替换或新 generation 使 pending 保存失效并回收。
 - `src/file-actions.ts`：节点 WebView 的 `window.dshDesktop.fileActions` 桥接，及对官方 UI 包的挂钩（见 §2）。
-- `src-tauri/src/tabs.rs`、`src-tauri/src/lib.rs`：`Connections` 记录每条连接的 `SshTarget { profile, user, config }`，连接建立时写入、关闭时移除；WebView 注入与标签生命周期。
+- `src-tauri/src/tabs.rs`、`src-tauri/src/lib.rs`：`Connections` 仅在 SSH tunnel ready 且内容 WebView 已创建/登记后记录 `SshTarget { profile, user, config }`；失败回滚、direct 模式与关闭时移除；WebView 注入与标签生命周期。
 - 测试：`tests/file-actions.test.ts`（桥接与挂钩行为）、`src-tauri/src/downloads.rs` `mod tests`（路径解析、SSH 参数、流式写入与非零退出、原子提交与 owner 失效）。
 
 信任模型（用户裁定，2026-11-25）：用户自用内部工具，安全目标是「从外部足够安全」，不在客户端内部假设网页或客户端自身被攻破。因此不做 `realpath` 往返、路径白名单、命令名白名单或工作区根目录限制；SSH 调用固定为参数数组加 `cat -- <path>`，不提供任意命令接口。外部边界保留：SSH 隧道仍绑定回环、DSH 侧登录认证不变、`.6` 的 `authorized_keys` 不因本能力改动。
@@ -30,7 +30,7 @@
 - 包装只对 `record.id === '@deepseek-ai/dsh-client-ui-file-actions'` 的注册记录生效：把该记录的 `factory` 包一层——原 `factory` 照常产出 exports；`exports.apply` 再包一层：先拦截 `ctx.provide('fileActions', …)` 拿到官方 actions，原 `apply` 照常执行（菜单、图标、locale 等副作用全部保留），然后就地把官方 `save` 换成「把原始 `url`、`name`、`mode` 直接交给 `save_download` IPC、不调用 `source.read`」的版本。官方 `apply` 把同一个 actions 对象交给菜单闭包，就地替换同时改写「注册进容器的服务」和「菜单闭包实际调用的入口」。
 - **不得对同一服务名二次 `provide`**：Cordis 对重复注册同名服务直接抛错，会使整页插件加载失败（2026-11-25 在 `.13` 实机暴露：`service fileActions has been registered`，已回滚修复）。挂钩只做就地替换，不重新注册服务。
 - `loader.load` 本身也用 accessor 包装：页面模块系统 `create()` 会整体替换 `target.load`（队列模式切实时模式），后替换进来的函数同样被包装；同一条注册记录只包一次。
-- **失效退回**：挂钩依赖的官方形态只有两点——`factory` 返回 `{apply}`，`apply` 经 `ctx.provide('fileActions', …)` 注册含 `save` 的对象。DSH 升级后若这两点变化，挂钩静默让位，下载退回官方行为（小文件可用、大文件报错），页面其他功能不受影响。挂钩逻辑集中在 `src/file-actions.ts` 一处，官方形态变化时只改这一处；不需要在任何机器上重放补丁。
+- **失效退回**：挂钩依赖的官方形态只有两点——`factory` 返回 `{apply}`，`apply` 经 `ctx.provide('fileActions', …)` 注册含 `save` 的对象。DSH 升级后若这两点变化，挂钩静默让位，下载退回官方行为；官方预读仍会先将文件读成 Blob，之后原生桥接拒绝 blob: URL，因此下载也可能失败（不保证小文件可用），页面其他功能不受影响。挂钩逻辑集中在 `src/file-actions.ts` 一处，官方形态变化时只改这一处；不需要在任何机器上重放补丁。
 
 ## 3. 构建与离线验证
 
