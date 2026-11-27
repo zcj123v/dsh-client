@@ -1,6 +1,8 @@
 #[cfg(target_os = "android")]
 mod android;
 mod config_io;
+#[allow(dead_code)]
+mod diagnostics;
 #[cfg(target_os = "macos")]
 #[allow(dead_code)]
 mod downloads;
@@ -977,7 +979,7 @@ mod tabs_api {
 }
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().manage(diagnostics::Diagnostics::new());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(android::init());
     #[cfg(not(target_os = "android"))]
@@ -990,6 +992,7 @@ pub fn run() {
     let context = {
         let mut context = tauri::generate_context!();
         downloads::authorize_save_download(context.runtime_authority_mut());
+        diagnostics::authorize_diagnostics(context.runtime_authority_mut());
         context
     };
     #[cfg(not(target_os = "macos"))]
@@ -1006,6 +1009,9 @@ pub fn run() {
             close_connection,
             #[cfg(target_os = "macos")]
             downloads::save_download,
+            diagnostics::report_page_error,
+            diagnostics::report_page_snapshot,
+            diagnostics::node_diagnostics,
             config_io::save_config_file,
             config_io::copy_config_text,
             config_io::open_config_source

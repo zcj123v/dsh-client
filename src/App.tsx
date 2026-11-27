@@ -11,6 +11,7 @@ import { supportsNativeTabs, type NativeTab, type NativeTabState } from './nativ
 import { useNativeTabs } from './use-native-tabs'
 import { TabBar, TabChooser } from './TabShell'
 import { ConfigTransfer, type ImportPlan } from './ConfigTransfer'
+import { NodeDiagnosticsButton } from './NodeDiagnostics'
 import { endpointFingerprint, sameDestinations } from './config-transfer'
 
 const browserStorage = {
@@ -320,6 +321,7 @@ function App() {
                   <span className="entry-chain">{connectionEndpoints(record).map(entry => entry.label).join(" → ")}</span>
                   {currentEntries[record.id] && <small>当前入口：{currentEntries[record.id]}</small>}
                   <small role="status">{statuses[record.id] ?? '未打开'}</small>
+                  {isTauri() && <NodeDiagnosticsButton id={record.id} name={record.name} />}
                   {importedTokens[record.id] && <button type="button" disabled={busy} onClick={() => clearTokens([record.id])}>清除 {record.name} 的内存 token</button>}
                   <input aria-label={`${record.name} 一次性 token`} type="password" autoComplete="off" placeholder="首次登录 / 认证失效：粘贴 token（不保存）" value={tokens[record.id] ?? ''} onChange={event => { const value = event.currentTarget.value; setTokens(current => ({ ...current, [record.id]: value })) }} />
                 </div>

@@ -88,6 +88,17 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .connections-panel { align-self: start; position: sticky; top: 20px; }
 @media (max-width: 840px) { .connections-panel { position: static; } }
 
+/* On-demand node page diagnostics; hidden until the user opens it. */
+.node-diagnostics { margin-top: 5px; }
+.node-diagnostics > .link-button { padding: 0; border: 0; color: #79b9aa; background: transparent; font-size: 11px; text-decoration: underline; }
+.diagnostics-panel { display: grid; gap: 8px; max-width: min(680px, 82vw); margin-top: 8px; padding: 12px; border: 1px solid #36524d; border-radius: 5px; background: #101b1c; color: #a9c5bb; font-size: 12px; }
+.diagnostics-panel p, .diagnostics-panel h4 { margin: 0; }
+.diagnostics-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.diagnostics-actions button { padding: 4px 8px; border: 1px solid #38594f; border-radius: 4px; color: #b8e5d8; background: #1b302c; font-size: 11px; }
+.diagnostics-modules, .diagnostics-errors { max-height: 180px; margin: 0; padding-left: 18px; overflow: auto; overflow-wrap: anywhere; }
+.diagnostics-errors small { display: block; color: #789b91; font-family: ui-monospace, monospace; }
+.diagnostics-panel textarea { width: 100%; box-sizing: border-box; color: #b8d5cc; background: #0b1315; font: 11px/1.45 ui-monospace, monospace; }
+
 /* Native macOS tab shell: fixed 56 CSS px bar; the Rust child webview offset must match this height. */
 .native-tabbar { position: fixed; top: 0; left: 0; right: 0; z-index: 60; display: flex; align-items: flex-end; gap: 4px; height: 56px; padding: 0 10px 0 12px; background: rgba(14, 19, 21, .99); border-bottom: 1px solid #2b383a; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
 .app-shell.with-tabs { padding-top: 84px; }

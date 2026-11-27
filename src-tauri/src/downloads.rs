@@ -40,6 +40,10 @@ fn diagnostic_title_stage(title: &str) -> Option<&'static str> {
         "bridge-installed",
         "bridge-missing",
         "ipc-unavailable",
+        "snapshot-eval-start",
+        "snapshot-ipc-start",
+        "snapshot-ipc-sent",
+        "snapshot-ipc-error",
     ];
     let stage = title.strip_prefix("[dsh-download] ")?;
     STAGES.iter().copied().find(|candidate| *candidate == stage)
@@ -771,6 +775,10 @@ mod tests {
             "bridge-installed",
             "bridge-missing",
             "ipc-unavailable",
+            "snapshot-eval-start",
+            "snapshot-ipc-start",
+            "snapshot-ipc-sent",
+            "snapshot-ipc-error",
         ] {
             let title = format!("[dsh-download] {stage}");
             assert_eq!(diagnostic_title_stage(&title), Some(stage));

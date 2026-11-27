@@ -475,7 +475,11 @@ pub async fn open_connection(
         let popup_session = Arc::downgrade(&session);
         let popup_label = label.clone();
         let builder = tauri::webview::WebviewBuilder::new(&label, WebviewUrl::External(target))
-            .initialization_script(downloads::file_actions_initialization_script())
+            .initialization_script(format!(
+                "{}\n{}",
+                downloads::file_actions_initialization_script(),
+                super::diagnostics::initialization_script()
+            ))
             .data_store_identifier(partition_id(&record.id))
             .disable_drag_drop_handler()
             .on_document_title_changed(|_, title| downloads::diagnose_title(&title))
@@ -487,6 +491,7 @@ pub async fn open_connection(
                         );
                     }
                     let _ = view.eval(downloads::file_actions_probe_script());
+                    let _ = view.eval(super::diagnostics::page_snapshot_eval_script());
                 }
             })
             .on_navigation(move |url| {
@@ -564,32 +569,38 @@ pub async fn open_connection(
     Ok(tunnel_generation(app, &record.id))
 }
 pub fn delete(app: &tauri::AppHandle, id: &str) -> Result<(), String> {
-    if let Some(view) = app.get_webview(&format!("dsh-{id}")) {
-        view.clear_all_browsing_data()
-            .map_err(|_| "无法清理节点浏览数据")?;
-        close(app, id)
-    } else {
-        // A temporary hidden child requests system clearing for the same per-node data store.
-        let window = app.get_window("main").ok_or("主窗口不可用")?;
-        let view = window
-            .add_child(
-                tauri::webview::WebviewBuilder::new(
-                    format!("clear-{id}"),
-                    WebviewUrl::External("about:blank".parse().unwrap()),
+    let result = (|| {
+        if let Some(view) = app.get_webview(&format!("dsh-{id}")) {
+            view.clear_all_browsing_data()
+                .map_err(|_| "无法清理节点浏览数据")?;
+            close(app, id)
+        } else {
+            // A temporary hidden child requests system clearing for the same per-node data store.
+            let window = app.get_window("main").ok_or("主窗口不可用")?;
+            let view = window
+                .add_child(
+                    tauri::webview::WebviewBuilder::new(
+                        format!("clear-{id}"),
+                        WebviewUrl::External("about:blank".parse().unwrap()),
+                    )
+                    .data_store_identifier(partition_id(id)),
+                    tauri::LogicalPosition::new(0., 56.),
+                    tauri::LogicalSize::new(1., 1.),
                 )
-                .data_store_identifier(partition_id(id)),
-                tauri::LogicalPosition::new(0., 56.),
-                tauri::LogicalSize::new(1., 1.),
-            )
-            .map_err(|_| "无法打开待清理分区")?;
-        let _ = view.hide();
-        let cleared = view
-            .clear_all_browsing_data()
-            .map_err(|_| "无法清理节点浏览数据");
-        let _ = view.close();
-        cleared?;
-        close(app, id)
+                .map_err(|_| "无法打开待清理分区")?;
+            let _ = view.hide();
+            let cleared = view
+                .clear_all_browsing_data()
+                .map_err(|_| "无法清理节点浏览数据");
+            let _ = view.close();
+            cleared?;
+            close(app, id)
+        }
+    })();
+    if result.is_ok() {
+        super::diagnostics::forget_node(app, id);
     }
+    result
 }
 pub fn mark_transport_failed(app: &tauri::AppHandle, session: &Arc<TabSession>, generation: u64) {
     let marked = app

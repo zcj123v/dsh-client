@@ -291,6 +291,101 @@ describe('official ui-file-actions module hook', () => {
     expect(officialActions.copyImage).toBe(officialCopyImage)
   })
 
+  it('tracks documentpreview registration, factory and apply without changing its exports', () => {
+    const { root } = fixture()
+    const registered = new Map<string, { id: string; factory: (require: unknown) => unknown }>()
+    Object.assign(root, { __ModuleLoader__: { load(record: { id: string; factory: unknown }) { registered.set(record.id, record as never) } } })
+    installFileActionsBridge(root)
+    const registration = {
+      id: '@deepseek-ai/dsh-client-ui-sidebar-documentpreview',
+      factory: () => ({ inject: ['sidebarRightTabs'], apply() {} }),
+    }
+    ;(root as unknown as { __ModuleLoader__: { load: (record: unknown) => void } }).__ModuleLoader__.load(registration)
+    const state = () => (root as unknown as { __dshDocumentPreviewState: string }).__dshDocumentPreviewState
+    expect(state()).toBe('registered')
+    const exports = registration.factory({}) as { apply: () => void }
+    expect(state()).toBe('materialized')
+    exports.apply()
+    expect(state()).toBe('apply-returned')
+  })
+
+  it('reports documentpreview apply errors before rethrowing them', () => {
+    const { invoke, root } = fixture()
+    Object.assign(root, { __ModuleLoader__: { load() {} } })
+    installFileActionsBridge(root)
+    const registration = {
+      id: '@deepseek-ai/dsh-client-ui-sidebar-documentpreview',
+      factory: () => ({ apply() { throw new Error('preview boom') } }),
+    }
+    ;(root as unknown as { __ModuleLoader__: { load: (record: unknown) => void } }).__ModuleLoader__.load(registration)
+    const exports = registration.factory({}) as { apply: () => void }
+    expect(() => exports.apply()).toThrow('preview boom')
+    expect((root as unknown as { __dshDocumentPreviewState: string }).__dshDocumentPreviewState).toBe('apply-threw')
+    expect(invoke).toHaveBeenCalledWith('report_page_error', expect.objectContaining({
+      kind: 'error', message: expect.stringContaining('preview boom'),
+    }))
+  })
+
+  it('pins the provided documentPreviews registry when context service lookup is unavailable', () => {
+    const { root } = fixture()
+    Object.assign(root, { __ModuleLoader__: { load() {} } })
+    installFileActionsBridge(root)
+    const registration = {
+      id: '@deepseek-ai/dsh-client-ui-sidebar-documentpreview',
+      factory: () => ({
+        apply(ctx: { reflect: { provide: (name: string, value: unknown) => void }; documentPreviews?: unknown }) {
+          ctx.reflect.provide('documentPreviews', { register() {} })
+        },
+      }),
+    }
+    ;(root as unknown as { __ModuleLoader__: { load: (record: unknown) => void } }).__ModuleLoader__.load(registration)
+    const exports = registration.factory({}) as { apply: (ctx: unknown) => void }
+    const ctx = new Proxy({
+      reflect: { provide: vi.fn() },
+      effect: vi.fn(),
+    }, {
+      get(target, prop, receiver) {
+        if (prop === 'documentPreviews' && !Object.getOwnPropertyDescriptor(target, prop)) {
+          throw new Error('cannot get property "documentPreviews" without inject')
+        }
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+    expect(() => exports.apply(ctx)).not.toThrow()
+    expect(ctx.reflect.provide).toHaveBeenCalledOnce()
+    expect((ctx as { documentPreviews?: unknown }).documentPreviews).toBeDefined()
+    expect((root as unknown as { __dshDocumentPreviewProvideState: string }).__dshDocumentPreviewProvideState).toBe('readable')
+  })
+
+  it('exposes registered sidebar tab kinds for diagnostics without replacing the service', () => {
+    const { root } = fixture()
+    const registered = new Map<string, { factory: (require: unknown) => unknown }>()
+    Object.assign(root, { __ModuleLoader__: { load(record: { id: string; factory: unknown }) { registered.set(record.id, record as never) } } })
+    installFileActionsBridge(root)
+    const registry = {
+      entries: () => [{ id: 'files-provider', kind: 'files' }, { id: 'preview-provider', kind: 'text' }],
+    }
+    registered.set('@deepseek-ai/dsh-client-ui-sidebar-right', {
+      factory: () => ({
+        apply(ctx: { provide: (name: string, value: unknown) => void }) { ctx.provide('sidebarRightTabs', registry) },
+      }),
+    })
+    // Route through the wrapped loader exactly as the page's module system does.
+    ;(root as unknown as { __ModuleLoader__: { load: (record: unknown) => void } }).__ModuleLoader__.load({
+      id: '@deepseek-ai/dsh-client-ui-sidebar-right',
+      factory: registered.get('@deepseek-ai/dsh-client-ui-sidebar-right')!.factory,
+    })
+    const provided: Record<string, unknown> = {}
+    const exports = registered.get('@deepseek-ai/dsh-client-ui-sidebar-right')!.factory({}) as {
+      apply: (ctx: { provide: (name: string, value: unknown) => void }) => void
+    }
+    exports.apply({ provide: (name, value) => { provided[name] = value } })
+
+    expect(provided.sidebarRightTabs).toBe(registry)
+    expect((root as unknown as { __dshSidebarTabsForDiagnostics: { tabKinds: () => string[] } })
+      .__dshSidebarTabsForDiagnostics.tabKinds()).toEqual(['files', 'text'])
+  })
+
   it('keeps wrapping registrations after the loader replaces its load function', async () => {
     const { invoke, root } = fixture()
     const registered = new Map<string, { id: string; factory: (require: unknown) => unknown }>()
