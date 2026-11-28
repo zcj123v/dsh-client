@@ -8,3 +8,5 @@
 - 验证：pnpm test、pnpm typecheck、pnpm build、cargo test --manifest-path src-tauri/Cargo.toml --lib；平台 APP 需真实运行验收。
 - 发布未签名测试包必须说明版本/哈希/架构；不把 HTTP 401 当作业务健康，不把编译通过当作登录/流式通过。
 - 用户级安装可回滚，不注册自启，不重启目标 DSH。
+- 注入 DSH 页面的脚本只能观察，不得给 Cordis 上下文属性直接赋值（`ctx.provide = fn`、`ctx.reflect.provide = fn` 等）。这些属性经 mixin accessor 写到**共享的 ReflectService** 上，会把后续所有模块的服务注册绑到挂钩所在的 fiber。需要替换时用 `Object.defineProperty` 在当前上下文上定义 own property；挂钩改动必须跑 `tests/file-actions-cordis.test.ts`（依赖本机 DSH runtime 的真实 Cordis）。
+- 页面功能在客户端失效而浏览器正常时，先用「节点管理 → 诊断」取页面错误和模块阶段，不要靠猜。
