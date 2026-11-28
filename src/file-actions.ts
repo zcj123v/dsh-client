@@ -34,6 +34,23 @@ function diagnose(root, stage) {
 }
 
 /**
+ * Define `name` as an own property of `target` so a Cordis mixin accessor on
+ * its prototype no longer sees the write. A plain `target[name] = fn` is
+ * routed by that accessor to the shared service instance and rebinding leaks
+ * to every other module; an own property shadows it for this object only.
+ * @param {object} target
+ * @param {string} name
+ * @param {unknown} value
+ */
+function defineContextOverride(target, name, value) {
+  try {
+    Object.defineProperty(target, name, { configurable: true, enumerable: true, writable: true, value })
+  } catch {
+    // Frozen or exotic context: fall back to the official behavior.
+  }
+}
+
+/**
  * Patch one official registration in place: its factory keeps producing the
  * official exports, but the exported `apply` reroutes `fileActions.save`.
  * The official `apply` still runs untouched (menus, icons, locale), and if the
@@ -54,10 +71,14 @@ function wrapRegistration(registration, wrapSave) {
       const officialProvide = ctx && typeof ctx === 'object' && typeof ctx.provide === 'function' ? ctx.provide : undefined
       if (officialProvide === undefined) return officialApply.call(this, ctx)
       let officialActions = null
-      ctx.provide = function (name, value) {
+      // Observe without assigning: `ctx.provide = fn` goes through Cordis'
+      // mixin accessor and lands on the SHARED ReflectService, rebinding
+      // every later module's provide to this fiber. An own property on this
+      // context shadows the accessor and leaves the shared service alone.
+      defineContextOverride(ctx, 'provide', function (name, value) {
         if (name === 'fileActions') officialActions = value
         return officialProvide.call(this, name, value)
-      }
+      })
       const result = officialApply.call(this, ctx)
       if (officialActions && typeof officialActions === 'object' && typeof officialActions.save === 'function') {
         // The official `apply` hands the very same object to the context-menu
@@ -74,8 +95,12 @@ function wrapRegistration(registration, wrapSave) {
 }
 
 /**
- * Record only the document preview module's lifecycle stage. The official
- * factory/apply results and errors pass through unchanged.
+ * Record only the document preview module's lifecycle stage and surface an
+ * `apply` failure that the module system would otherwise swallow. Nothing
+ * here observes or replaces `provide`: an earlier version reassigned
+ * `ctx.provide`, which Cordis routes to the SHARED ReflectService and which
+ * rebound every later module's provide to the preview fiber — the actual
+ * cause of the file preview going dead. This wrapper only reads and reports.
  */
 function wrapPreviewRegistration(registration, root) {
   root.__dshDocumentPreviewState = 'registered'
@@ -88,38 +113,6 @@ function wrapPreviewRegistration(registration, root) {
     const officialApply = exports.apply
     exports.apply = function (ctx) {
       root.__dshDocumentPreviewState = 'apply-started'
-      const reflect = ctx && ctx.reflect
-      const officialReflectProvide = reflect && typeof reflect.provide === 'function' ? reflect.provide : undefined
-      if (officialReflectProvide !== undefined) {
-        reflect.provide = function (name, value) {
-          reflect.provide = officialReflectProvide
-          const result = officialReflectProvide.call(this, name, value)
-          if (name === 'documentPreviews') {
-            // The module consumes the registry it just provided through
-            // ctx.documentPreviews, but some Cordis context proxies in the
-            // client WebView do not resolve a service provided by the same
-            // inactive fiber. Pin the exact value on this module's own
-            // context for that self-reference; the official service
-            // registration above is untouched for everyone else.
-            try {
-              Object.defineProperty(ctx, 'documentPreviews', {
-                configurable: true,
-                enumerable: false,
-                get: () => value,
-              })
-            } catch {}
-            try {
-              root.__dshDocumentPreviewProvideState =
-                ctx.documentPreviews && typeof ctx.documentPreviews.register === 'function'
-                  ? 'readable'
-                  : 'different-value'
-            } catch (error) {
-              root.__dshDocumentPreviewProvideState = error instanceof Error ? error.message : String(error)
-            }
-          }
-          return result
-        }
-      }
       try {
         const result = officialApply.call(this, ctx)
         root.__dshDocumentPreviewState = 'apply-returned'
@@ -161,7 +154,7 @@ function wrapSidebarRegistration(registration, root) {
     exports.apply = function (ctx) {
       const officialProvide = ctx && typeof ctx === 'object' && typeof ctx.provide === 'function' ? ctx.provide : undefined
       if (officialProvide === undefined) return officialApply.call(this, ctx)
-      ctx.provide = function (name, value) {
+      defineContextOverride(ctx, 'provide', function (name, value) {
         if (name === 'sidebarRightTabs' && value && typeof value.entries === 'function') {
           root.__dshSidebarTabsForDiagnostics = {
             tabKinds() {
@@ -170,7 +163,7 @@ function wrapSidebarRegistration(registration, root) {
           }
         }
         return officialProvide.call(this, name, value)
-      }
+      })
       return officialApply.call(this, ctx)
     }
     return exports

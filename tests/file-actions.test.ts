@@ -326,37 +326,6 @@ describe('official ui-file-actions module hook', () => {
     }))
   })
 
-  it('pins the provided documentPreviews registry when context service lookup is unavailable', () => {
-    const { root } = fixture()
-    Object.assign(root, { __ModuleLoader__: { load() {} } })
-    installFileActionsBridge(root)
-    const registration = {
-      id: '@deepseek-ai/dsh-client-ui-sidebar-documentpreview',
-      factory: () => ({
-        apply(ctx: { reflect: { provide: (name: string, value: unknown) => void }; documentPreviews?: unknown }) {
-          ctx.reflect.provide('documentPreviews', { register() {} })
-        },
-      }),
-    }
-    ;(root as unknown as { __ModuleLoader__: { load: (record: unknown) => void } }).__ModuleLoader__.load(registration)
-    const exports = registration.factory({}) as { apply: (ctx: unknown) => void }
-    const ctx = new Proxy({
-      reflect: { provide: vi.fn() },
-      effect: vi.fn(),
-    }, {
-      get(target, prop, receiver) {
-        if (prop === 'documentPreviews' && !Object.getOwnPropertyDescriptor(target, prop)) {
-          throw new Error('cannot get property "documentPreviews" without inject')
-        }
-        return Reflect.get(target, prop, receiver)
-      },
-    })
-    expect(() => exports.apply(ctx)).not.toThrow()
-    expect(ctx.reflect.provide).toHaveBeenCalledOnce()
-    expect((ctx as { documentPreviews?: unknown }).documentPreviews).toBeDefined()
-    expect((root as unknown as { __dshDocumentPreviewProvideState: string }).__dshDocumentPreviewProvideState).toBe('readable')
-  })
-
   it('exposes registered sidebar tab kinds for diagnostics without replacing the service', () => {
     const { root } = fixture()
     const registered = new Map<string, { factory: (require: unknown) => unknown }>()

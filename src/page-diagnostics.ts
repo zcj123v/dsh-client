@@ -133,7 +133,6 @@ export const pageSnapshotScript = `
     previewState: typeof window.__dshDocumentPreviewState === 'string' ? window.__dshDocumentPreviewState : 'unseen',
     previewRevision: typeof window.__dshDocumentPreviewRevision === 'string' ? window.__dshDocumentPreviewRevision : '',
     previewBootRevision,
-    previewProvideState: typeof window.__dshDocumentPreviewProvideState === 'string' ? window.__dshDocumentPreviewProvideState : 'not-observed',
   })
 })()
 `

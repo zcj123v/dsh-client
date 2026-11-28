@@ -42,10 +42,6 @@ fn default_preview_state() -> String {
     "unseen".to_owned()
 }
 
-fn default_preview_provide_state() -> String {
-    "not-observed".to_owned()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabSnapshot {
@@ -62,8 +58,6 @@ pub struct TabSnapshot {
     pub preview_revision: String,
     #[serde(default)]
     pub preview_boot_revision: String,
-    #[serde(default = "default_preview_provide_state")]
-    pub preview_provide_state: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,7 +208,6 @@ pub fn normalize_snapshot(mut snapshot: TabSnapshot) -> TabSnapshot {
     snapshot.preview_state = snapshot.preview_state.chars().take(80).collect();
     snapshot.preview_revision = snapshot.preview_revision.chars().take(80).collect();
     snapshot.preview_boot_revision = snapshot.preview_boot_revision.chars().take(80).collect();
-    snapshot.preview_provide_state = snapshot.preview_provide_state.chars().take(200).collect();
     snapshot
 }
 
@@ -304,7 +297,6 @@ pub fn report_page_snapshot(
     preview_state: String,
     preview_revision: String,
     preview_boot_revision: String,
-    preview_provide_state: String,
 ) -> Result<(), String> {
     let id = node_id_of(&webview)?;
     app.state::<Diagnostics>().record_snapshot(
@@ -316,7 +308,6 @@ pub fn report_page_snapshot(
             preview_state,
             preview_revision,
             preview_boot_revision,
-            preview_provide_state,
         }),
     );
     eprintln!("[dsh-diagnostics] snapshot-recorded id={id}");
@@ -471,7 +462,6 @@ mod tests {
             preview_state: "apply-started".into(),
             preview_revision: "loaded-rev".into(),
             preview_boot_revision: "boot-rev".into(),
-            preview_provide_state: "readable".into(),
         });
         assert_eq!(snapshot.tab_kinds, vec!["files", "text"]);
         assert_eq!(snapshot.boot_entries.len(), 100);

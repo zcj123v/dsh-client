@@ -18,7 +18,6 @@ type NodeDiagnostics = {
     previewState?: string
     previewRevision?: string
     previewBootRevision?: string
-    previewProvideState?: string
   }
 }
 
@@ -72,7 +71,6 @@ export function NodeDiagnosticsButton({ id, name }: { id: string; name: string }
       {data && <>
         <p><strong>文件预览：{data.snapshot?.tabKinds.includes('text') ? '已注册' : '未注册'}</strong></p>
         {data.snapshot?.previewState && <p>预览模块阶段：{data.snapshot.previewState}</p>}
-        {data.snapshot?.previewProvideState && <p>预览服务读取：{data.snapshot.previewProvideState}</p>}
         {(data.snapshot?.previewRevision || data.snapshot?.previewBootRevision) && <p>
           预览修订：加载 {data.snapshot.previewRevision || '未知'} / 启动 {data.snapshot.previewBootRevision || '未知'}
         </p>}
