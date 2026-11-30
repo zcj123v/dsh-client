@@ -23,6 +23,7 @@
 | 配置 JSON 导入导出 | `0d21192` | 桌面 + Android | 节点配置导出 / 导入 / 编辑 JSON；桌面用原生保存对话框与系统剪贴板，Android 走 SAF；导入前预览并确认 |
 | 节点页面诊断 | `6dc5d53` | 仅 macOS | 「节点管理」里每个节点的「诊断」按钮按需读取该节点页面的脚本错误、未处理 rejection、已注册侧栏标签页类型、模块加载阶段与 documentpreview 生命周期 |
 | 模块挂钩 + provide-scope 修复 | `118bde5`…`fbe8faa` | 仅 macOS | 注入节点 WebView、包装 DSH 的 `__ModuleLoader__.load`，对三个官方模块做观察（见 §2.1 事故记录） |
+| 会话通知 | `dd4ae76`、`522857b` | 仅 macOS | 后台会话完成 / 需要确认 / 出错时发系统通知；只读订阅官方 `uiSession.sessionStatus` 与 `api-session/error`，正在看的会话不通知；按（节点, 会话, 事件）5 秒去重并限速；经 `UNUserNotificationCenter` 投递，被拒时降级 `osascript`（显示为脚本编辑器） |
 
 ### 2.1 事故记录：文件预览失效与共享 Cordis provide 污染（最终结论）
 
@@ -85,6 +86,7 @@
 ## 7. 已知限制
 
 - **下载仅 SSH 转发连接**：直连（HTTPS / 本机 loopback）连接发起保存返回「当前连接不是 SSH 转发，无法下载」。
+- **通知依赖 `NSPrincipalClass` 与签名 identifier**：`src-tauri/Info.plist` 提供 `NSPrincipalClass`，Tauri 默认 Info.plist 没有它——缺了 app 就不出现在「系统设置 → 通知」，`UNUserNotificationCenter` 直接拒绝且不弹授权框。构建后必须重签 `codesign --force --deep --sign - --identifier com.zcj.dshclient`；Tauri 默认 adhoc 签名用 crate 名 `dsh_client`，identifier 变了已授予的通知权限就丢。新装版本首次需手动在系统设置里打开通知。
 - **挂钩依赖官方模块形态**：`src/file-actions.ts` 挂钩依赖的官方形态只有两点（`factory` 返回 `{apply}`；`apply` 经 `ctx.provide('fileActions', …)` 注册含 `save` 的对象）。DSH 升级后若形态漂移，挂钩静默退位、下载退回官方行为（官方 blob 预读可能失败），页面其余功能不受影响；只需改这一处。
 - **未单独验收项**：0.4.1 用户确认不含全屏切换；入口链未做物理 LAN/WG 网络质量测试；SSH 下载错误分支（远端文件不存在等）只有测试覆盖与统一「远端读取失败」提示，未逐一实机复现。
 - **Windows / Linux**：代码保留每连接独立窗口形态，无标签栏 / 下载 / 诊断 / 挂钩能力；0.3–0.4.1 的提交尚未推送到 `main`（preview 分支推送不触发 CI），这些版本未跑过远端 CI——最近一次三平台 CI 全绿覆盖 0.2.2 时代代码（`d57991d`，2026-11-16，链接见 README 时间线）；用户桌面连接验收待做。
