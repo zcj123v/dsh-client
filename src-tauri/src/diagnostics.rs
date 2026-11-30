@@ -319,6 +319,10 @@ pub fn report_page_snapshot(
 }
 
 /// Shell-only: refresh and read a node's diagnostics by id.
+///
+/// Child WebViews (`get_webview`) are an unstable Tauri API that this app
+/// only enables on macOS, where node tabs exist; the command stays
+/// registered everywhere so the shell gets a clear answer elsewhere.
 #[tauri::command]
 pub async fn node_diagnostics(
     window: Webview,
@@ -327,6 +331,20 @@ pub async fn node_diagnostics(
 ) -> Result<NodeDiagnostics, String> {
     crate::require_shell(&window)?;
     connection_id(&id)?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, id);
+        return Err("页面诊断仅 macOS 支持".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        refresh_diagnostics(app, id).await
+    }
+}
+
+/// Re-run the page snapshot in the node's child WebView and wait for it.
+#[cfg(target_os = "macos")]
+async fn refresh_diagnostics(app: AppHandle, id: String) -> Result<NodeDiagnostics, String> {
     let label = format!("dsh-{id}");
     let view = app.get_webview(&label).ok_or("节点页面尚未打开")?;
     app.state::<Diagnostics>().clear_snapshot(&id);
