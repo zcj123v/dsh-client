@@ -1046,18 +1046,20 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             tabs::install(app)?;
 
-            // On Windows every connection is its own window with no tab bar,
-            // so a small manager window just gets in the way; start large.
-            #[cfg(windows)]
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.maximize();
-            }
-
             Ok(())
         })
         .build(context)
         .expect("无法启动 DSH Client")
         .run(|_app, _event| {
+            // On Windows every connection is its own window with no tab bar,
+            // so a small manager window just gets in the way. Maximizing in
+            // `setup` is undone by the first show; Ready is after that.
+            #[cfg(windows)]
+            if let tauri::RunEvent::Ready = _event {
+                if let Some(window) = _app.get_webview_window("main") {
+                    let _ = window.maximize();
+                }
+            }
             #[cfg(target_os = "macos")]
             if matches!(_event, tauri::RunEvent::Reopen { .. }) {
                 tabs::reveal(_app);
