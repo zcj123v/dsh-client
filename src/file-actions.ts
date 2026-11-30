@@ -95,6 +95,90 @@ function wrapRegistration(registration, wrapSave) {
 }
 
 /**
+ * Turn session status transitions into native notifications.
+ *
+ * Read-only by construction: the hook subscribes to the observable the
+ * official `ui-session` apply just created (`ctx.uiSession.sessionStatus`,
+ * a Map<SessionId, {running, pendingInteraction, completionUnread}>) and to
+ * the `api-session/error` remote event. Nothing is written to the context.
+ *
+ * Three transitions are worth a notification:
+ * - `completed`: running true → false with `completionUnread`, which the
+ *   official service sets only for a session outside the main view, so the
+ *   session the user is watching never notifies.
+ * - `action-required`: a pending interaction appears while this page is not
+ *   in view (`document.hidden` or unfocused); in view the user already sees it.
+ * - `failed`: the remote `api-session/error` event.
+ *
+ * A session that appears for the first time has no "before" and is skipped.
+ * @param {ModuleRegistration} registration
+ * @param {BridgeRoot} root
+ */
+function wrapSessionRegistration(registration, root) {
+  const officialFactory = registration.factory
+  registration.factory = function (require) {
+    const exports = officialFactory.call(this, require)
+    if (!exports || typeof exports !== 'object' || typeof exports.apply !== 'function') return exports
+    const officialApply = exports.apply
+    exports.apply = function (ctx) {
+      const result = officialApply.call(this, ctx)
+      const report = root.__TAURI_INTERNALS__?.invoke
+      if (typeof report !== 'function') return result
+      const send = payload => { Promise.resolve(report('notify_session_event', payload)).catch(() => {}) }
+      try {
+        const status = ctx && ctx.uiSession && ctx.uiSession.sessionStatus
+        if (status && typeof status.subscribe === 'function' && typeof status.getSnapshot === 'function') {
+          let previous = status.getSnapshot()
+          status.subscribe(() => {
+            const next = status.getSnapshot()
+            for (const [sessionId, after] of next) {
+              const before = previous.get(sessionId)
+              if (!before) {
+                // A session seen for the first time has no "before" to
+                // compare running state, but may already be waiting on the
+                // user, which the background user must not miss.
+                if (after.pendingInteraction !== undefined && pageNotInView(root)) {
+                  send({ sessionId, kind: 'action-required' })
+                }
+                continue
+              }
+              if (before.running === true && after.running === false && after.completionUnread) {
+                send({ sessionId, kind: 'completed' })
+              } else if (before.pendingInteraction === undefined && after.pendingInteraction !== undefined
+                && pageNotInView(root)) {
+                send({ sessionId, kind: 'action-required' })
+              }
+            }
+            previous = next
+          })
+        }
+        const remote = ctx && ctx.remote
+        if (remote && typeof remote.$on === 'function') {
+          remote.$on('api-session/error', sessionId => {
+            if (typeof sessionId === 'string') send({ sessionId, kind: 'failed' })
+          })
+        }
+      } catch {
+        // Notification is best-effort and must never break the official apply.
+      }
+      return result
+    }
+    return exports
+  }
+}
+
+/** Whether the page is hidden or unfocused, i.e. the user would miss an event. */
+function pageNotInView(root) {
+  const doc = root && root.document
+  if (!doc) return true
+  try {
+    return Boolean(doc.hidden) || !(typeof doc.hasFocus === 'function' && doc.hasFocus())
+  } catch {
+    return true
+  }
+}
+
+/**
  * Record only the document preview module's lifecycle stage and surface an
  * `apply` failure that the module system would otherwise swallow. Nothing
  * here observes or replaces `provide`: an earlier version reassigned
@@ -197,6 +281,9 @@ function wrapLoadFunction(load, targetId, wrapSave, root) {
     } else if (registration.id === '@deepseek-ai/dsh-client-ui-sidebar-documentpreview') {
       wrappedRegistrations.add(registration)
       wrapPreviewRegistration(registration, root)
+    } else if (registration.id === '@deepseek-ai/dsh-client-ui-session') {
+      wrappedRegistrations.add(registration)
+      wrapSessionRegistration(registration, root)
     }
     return load.call(this, registration)
   }

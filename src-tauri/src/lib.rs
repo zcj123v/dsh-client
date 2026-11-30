@@ -7,6 +7,7 @@ mod diagnostics;
 #[allow(dead_code)]
 mod downloads;
 mod endpoints;
+mod notify;
 mod policy;
 #[cfg(not(target_os = "android"))]
 mod recovery;
@@ -979,7 +980,9 @@ mod tabs_api {
 }
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default().manage(diagnostics::Diagnostics::new());
+    let builder = tauri::Builder::default()
+        .manage(diagnostics::Diagnostics::new())
+        .manage(notify::NotifyState::default());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(android::init());
     #[cfg(not(target_os = "android"))]
@@ -1011,6 +1014,7 @@ pub fn run() {
             downloads::save_download,
             diagnostics::report_page_error,
             diagnostics::report_page_snapshot,
+            notify::notify_session_event,
             diagnostics::node_diagnostics,
             config_io::save_config_file,
             config_io::copy_config_text,

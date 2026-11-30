@@ -238,7 +238,11 @@ pub fn page_snapshot_eval_script() -> String {
 }
 
 pub fn authorize_diagnostics(authority: &mut tauri::ipc::RuntimeAuthority) {
-    for command in ["report_page_error", "report_page_snapshot"] {
+    for command in [
+        "report_page_error",
+        "report_page_snapshot",
+        "notify_session_event",
+    ] {
         authority.__allow_command(
             command.into(),
             tauri::utils::acl::ExecutionContext::Remote {

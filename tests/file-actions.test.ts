@@ -291,6 +291,113 @@ describe('official ui-file-actions module hook', () => {
     expect(officialActions.copyImage).toBe(officialCopyImage)
   })
 
+  it('forwards session status to native without writing to the context', () => {
+    const { invoke, root } = fixture()
+    const listeners: Array<{ event: string; cb: (id: string, running: boolean) => void }> = []
+    Object.assign(root, { __ModuleLoader__: { load() {} } })
+    installFileActionsBridge(root)
+    const registration = {
+      id: '@deepseek-ai/dsh-client-ui-session',
+      factory: () => ({ inject: ['remote'], apply() {} }),
+    }
+    ;(root as unknown as { __ModuleLoader__: { load: (record: unknown) => void } }).__ModuleLoader__.load(registration)
+    const exports = registration.factory({}) as { apply: (ctx: unknown) => void }
+    // Any property write on the context is a regression: the last hook that
+    // did that rebound Cordis' shared provide and killed file preview.
+    const writes: string[] = []
+    const ctx = new Proxy({
+      remote: { $on(event: string, cb: (id: string, running: boolean) => void) { listeners.push({ event, cb }); return () => {} } },
+    }, {
+      set(target, prop, value) { writes.push(String(prop)); return Reflect.set(target, prop, value) },
+      defineProperty(target, prop, descriptor) { writes.push(String(prop)); return Reflect.defineProperty(target, prop, descriptor) },
+    })
+    exports.apply(ctx)
+    expect(writes).toEqual([])
+    expect(listeners.map(l => l.event)).toEqual(['api-session/error'])
+  })
+
+  // --- session notifications -------------------------------------------------
+  // The hook reads `uiSession.sessionStatus` (a Map<SessionId, SessionStatus>)
+  // after the official apply created the service, diffs consecutive snapshots
+  // and reports one native event per meaningful transition.
+  type Status = { running?: boolean; pendingInteraction?: unknown; completionUnread?: boolean }
+  function sessionHook() {
+    const { invoke, root } = fixture()
+    Object.assign(root, { __ModuleLoader__: { load() {} } })
+    // The page is in view and focused by default; tests flip it to background.
+    Object.assign(root, { document: { title: '', hidden: false, hasFocus: () => true } })
+    installFileActionsBridge(root)
+    const registration = {
+      id: '@deepseek-ai/dsh-client-ui-session',
+      factory: () => ({ inject: ['remote'], apply() {} }),
+    }
+    ;(root as unknown as { __ModuleLoader__: { load: (record: unknown) => void } }).__ModuleLoader__.load(registration)
+    const exports = registration.factory({}) as { apply: (ctx: unknown) => void }
+    let snapshot = new Map<string, Status>()
+    let change: (() => void) | undefined
+    const remoteListeners: Array<{ event: string; cb: (...args: unknown[]) => void }> = []
+    const ctx = new Proxy({
+      uiSession: {
+        sessionStatus: {
+          getSnapshot: () => snapshot,
+          subscribe(listener: () => void) { change = listener; return () => {} },
+        },
+      },
+      remote: { $on(event: string, cb: (...args: unknown[]) => void) { remoteListeners.push({ event, cb }); return () => {} } },
+    }, {
+      set() { throw new Error('hook must not write to the context') },
+      defineProperty() { throw new Error('hook must not define properties on the context') },
+    })
+    exports.apply(ctx)
+    const set = (id: string, status: Status) => { snapshot = new Map(snapshot).set(id, status); change?.() }
+    const reports = () => invoke.mock.calls.filter(c => c[0] === 'notify_session_event').map(c => c[1])
+    const hide = () => { (root.document as { hidden: boolean }).hidden = true }
+    return { set, reports, remoteListeners, hide }
+  }
+
+  it('reports a background session that finished running', () => {
+    const h = sessionHook()
+    h.set('s1', { running: true, completionUnread: false })
+    h.set('s1', { running: false, completionUnread: true })
+    expect(h.reports()).toEqual([{ sessionId: 's1', kind: 'completed' }])
+  })
+
+  it('does not report the session the user is looking at', () => {
+    const h = sessionHook()
+    h.set('s1', { running: true, completionUnread: false })
+    // completionUnread stays false: this is the main view, the user sees it.
+    h.set('s1', { running: false, completionUnread: false })
+    expect(h.reports()).toEqual([])
+  })
+
+  it('reports a pending interaction only while the page is not in view', () => {
+    const h = sessionHook()
+    h.set('s1', { running: true, pendingInteraction: undefined })
+    h.set('s1', { running: true, pendingInteraction: { kind: 'approval' } })
+    expect(h.reports()).toEqual([])
+    h.hide()
+    h.set('s2', { running: true, pendingInteraction: { kind: 'question' } })
+    expect(h.reports()).toEqual([{ sessionId: 's2', kind: 'action-required' }])
+  })
+
+  it('reports a session error from the remote error event', () => {
+    const h = sessionHook()
+    const error = h.remoteListeners.find(l => l.event === 'api-session/error')
+    expect(error).toBeDefined()
+    error!.cb('s9', { message: 'boom' })
+    expect(h.reports()).toEqual([{ sessionId: 's9', kind: 'failed' }])
+  })
+
+  it('reports each transition once and ignores unrelated snapshot churn', () => {
+    const h = sessionHook()
+    h.set('s1', { running: true, completionUnread: false })
+    h.set('s1', { running: false, completionUnread: true })
+    h.set('s1', { running: false, completionUnread: true })
+    h.set('s2', { running: true })
+    h.set('s2', { running: true })
+    expect(h.reports()).toEqual([{ sessionId: 's1', kind: 'completed' }])
+  })
+
   it('tracks documentpreview registration, factory and apply without changing its exports', () => {
     const { root } = fixture()
     const registered = new Map<string, { id: string; factory: (require: unknown) => unknown }>()
