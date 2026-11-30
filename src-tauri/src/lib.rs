@@ -205,6 +205,22 @@ fn stop_all(state: &Connections) {
 }
 #[cfg(not(target_os = "android"))]
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+/// `CREATE_NO_WINDOW` (WinBase.h): the ssh forwarder is a console program,
+/// and without this every node the user opens pops a black terminal window
+/// that stays until the tunnel ends. Other platforms have no console to hide.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Spawn `command` without a visible console window on Windows.
+#[cfg(windows)]
+fn quiet_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn quiet_console(_command: &mut Command) {}
+
 #[cfg(not(target_os = "android"))]
 fn register_tunnel(
     state: &Connections,
@@ -221,7 +237,13 @@ fn register_tunnel(
     }
     let child = Arc::new(Mutex::new(Tunnel {
         generation: NEXT_GENERATION.fetch_add(1, Ordering::SeqCst),
-        process: command.spawn().map_err(|_| "无法启动系统 OpenSSH")?,
+        // The flag stays on `command`, so a later reconnect through
+        // recovery.rs respawns just as quietly.
+        process: {
+            quiet_console(&mut command);
+            command.spawn()
+        }
+        .map_err(|_| "无法启动系统 OpenSSH")?,
         command,
         stopped: false,
         activated: false,
@@ -1024,6 +1046,13 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             tabs::install(app)?;
 
+            // On Windows every connection is its own window with no tab bar,
+            // so a small manager window just gets in the way; start large.
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.maximize();
+            }
+
             Ok(())
         })
         .build(context)
@@ -1038,6 +1067,28 @@ pub fn run() {
                 stop_all(&_app.state::<Connections>());
             }
         });
+}
+
+#[cfg(all(test, windows))]
+mod console_tests {
+    use super::*;
+
+    #[test]
+    fn no_window_flag_is_the_documented_create_no_window_value() {
+        // WinBase.h: #define CREATE_NO_WINDOW 0x08000000. A wrong constant
+        // silently brings the console back, and only a real GUI session can
+        // see that, so the value itself is pinned here.
+        assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+    }
+
+    #[test]
+    fn quiet_console_does_not_break_spawning() {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "exit", "0"]);
+        quiet_console(&mut command);
+        let status = command.spawn().and_then(|mut child| child.wait()).unwrap();
+        assert!(status.success());
+    }
 }
 
 #[cfg(test)]
