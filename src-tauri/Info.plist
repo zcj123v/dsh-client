@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into the bundle's Info.plist by Tauri (same directory as tauri.conf.json).
+     NSPrincipalClass is what lets macOS treat the bundle as a notifiable GUI app:
+     without it UNUserNotificationCenter answers NotificationsNotAllowed, never
+     prompts, and the app never appears in System Settings > Notifications. -->
+<plist version="1.0">
+<dict>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+</dict>
+</plist>
