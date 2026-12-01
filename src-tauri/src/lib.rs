@@ -127,12 +127,12 @@ struct Connections {
     window_tunnels: Mutex<HashMap<String, WindowTunnel>>,
     tunnels: Mutex<HashMap<String, Arc<Mutex<Tunnel>>>>,
     exiting: AtomicBool,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     window_hidden: AtomicBool,
     urls: Mutex<HashMap<String, tauri::Url>>,
     selected_entries: Mutex<HashMap<String, usize>>,
     opening_nodes: Mutex<std::collections::HashSet<String>>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     tabs: Mutex<tabs::TabRegistry>,
     #[cfg(target_os = "macos")]
     ssh: Mutex<HashMap<String, downloads::SshTarget>>,
