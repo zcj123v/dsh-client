@@ -11,6 +11,7 @@ mod notify;
 mod policy;
 #[cfg(not(target_os = "android"))]
 mod recovery;
+mod tray;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod tabs;
 use policy::*;
@@ -213,13 +214,15 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Spawn `command` without a visible console window on Windows.
 #[cfg(windows)]
-fn quiet_console(command: &mut Command) {
+pub(crate) fn quiet_console(command: &mut Command) {
     use std::os::windows::process::CommandExt;
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
-#[cfg(not(windows))]
-fn quiet_console(_command: &mut Command) {}
+/// No-op twin for the other desktop platforms; `Command` itself is only
+/// imported off Android, so the stub must stay off Android too.
+#[cfg(not(any(windows, target_os = "android")))]
+pub(crate) fn quiet_console(_command: &mut Command) {}
 
 #[cfg(not(target_os = "android"))]
 fn register_tunnel(
@@ -1013,14 +1016,17 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init());
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let context = {
         let mut context = tauri::generate_context!();
+        // The tab module injects the diagnostics scripts on Windows as well,
+        // so page→native reports need the remote ACL there too.
+        #[cfg(target_os = "macos")]
         downloads::authorize_save_download(context.runtime_authority_mut());
         diagnostics::authorize_diagnostics(context.runtime_authority_mut());
         context
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let context = tauri::generate_context!();
     builder
         .plugin(tauri_plugin_opener::init())
@@ -1043,8 +1049,14 @@ pub fn run() {
             config_io::open_config_source
         ])
         .setup(|app| {
+            // Windows: a forced kill leaves ssh.exe -L orphans holding the
+            // per-node forward ports; sweep them before any connection tries
+            // to bind. Other platforms get the no-op stub.
+            let _ = tray::cleanup_orphan_forwarders();
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             tabs::install(app)?;
+            #[cfg(windows)]
+            tray::install(app)?;
 
             Ok(())
         })
