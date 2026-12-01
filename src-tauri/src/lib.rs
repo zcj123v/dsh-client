@@ -30,7 +30,7 @@ use std::{
 use tauri::Webview;
 #[cfg(not(target_os = "android"))]
 use tauri::WebviewUrl;
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use tauri::WebviewWindowBuilder;
 #[cfg(not(target_os = "android"))]
 use tauri::{Emitter, Manager};
@@ -156,11 +156,11 @@ fn local_shell_identity(webview_label: &str, window_label: &str, url: &tauri::Ur
 }
 #[cfg(not(target_os = "android"))]
 fn emit_shell_event(app: &tauri::AppHandle, event: &str, payload: serde_json::Value) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     if let Some(shell) = app.get_webview("main") {
         let _ = shell.emit(event, payload);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     if let Some(shell) = app.get_webview_window("main") {
         let _ = shell.emit(event, payload);
     }
@@ -366,13 +366,13 @@ async fn open_node(
             app: app.clone(),
             id: record.id.clone(),
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         let session = tabs::begin(&app, &record.id, &record.name)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         let mut attempt = tabs::OpenAttempt::new(&app, session.clone());
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         let has_existing = app.get_webview(&format!("dsh-{}", record.id)).is_some();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let has_existing = app
             .get_webview_window(&format!("dsh-{}", record.id))
             .is_some();
@@ -386,7 +386,7 @@ async fn open_node(
                 .copied()
                 .ok_or("请关闭旧连接窗口后重试")?;
             let entry = entries.get(index).ok_or("请保存修改并关闭旧窗口后重试")?;
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             let generation = tabs::open_connection(
                 &app,
                 entry.connection(&record.id, &record.name),
@@ -394,7 +394,7 @@ async fn open_node(
                 session.clone(),
             )
             .await?;
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             let generation = open_connection(
                 window,
                 app.clone(),
@@ -402,7 +402,7 @@ async fn open_node(
                 token,
             )
             .await?;
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             {
                 attempt.success()?;
             }
@@ -413,17 +413,17 @@ async fn open_node(
         }
         let (index, generation) = endpoints::try_in_order(entries.len(), |index| {
             let entry = entries[index].clone();
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             let window = window.clone();
             let app = app.clone();
             let token = token.clone();
             let id = record.id.clone();
             let name = record.name.clone();
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             let session = session.clone();
             let request_id = request_id.clone();
             async move {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 if session.cancelled.load(Ordering::SeqCst) {
                     return Err("标签已关闭".into());
                 }
@@ -439,18 +439,18 @@ async fn open_node(
                 tauri::async_runtime::spawn_blocking(move || probe.probe())
                     .await
                     .map_err(|_| "连接探测未完成")??;
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 if session.cancelled.load(Ordering::SeqCst) {
                     return Err("标签已关闭".into());
                 }
                 if app.state::<Connections>().exiting.load(Ordering::SeqCst) {
                     return Err("客户端正在退出".into());
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 {
                     tabs::open_connection(&app, entry.connection(&id, &name), token, session).await
                 }
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(target_os = "linux")]
                 {
                     open_connection(window, app, entry.connection(&id, &name), token).await
                 }
@@ -462,7 +462,7 @@ async fn open_node(
             .lock()
             .map_err(|_| "入口状态不可用")?
             .insert(record.id.clone(), index);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             attempt.success()?;
         }
@@ -489,12 +489,12 @@ async fn open_connection(
     {
         return android::open(&app, record, token).await.map(|_| 0);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let _ = (app, record, token);
         return Err("macOS 标签连接必须从本地节点管理器打开".into());
     }
-    #[cfg(not(any(target_os = "android", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
     {
         let label = format!("dsh-{}", record.id);
         let existing = app.get_webview_window(&label);
@@ -757,11 +757,11 @@ fn install_recovery_events(app: &tauri::AppHandle, id: &str, base: &tauri::Url) 
             }
         }
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let Some(view) = app.get_webview(&format!("dsh-{id}")) else {
         return;
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     let Some(view) = app.get_webview_window(&format!("dsh-{id}")) else {
         return;
     };
@@ -865,11 +865,11 @@ async fn close_connection(
     {
         return android::call(&app, "close", serde_json::json!({ "id": id })).await;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         return tabs::close(&app, &id);
     }
-    #[cfg(not(any(target_os = "android", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
     {
         if let Some(view) = app.get_webview_window(&format!("dsh-{id}")) {
             view.close().map_err(|_| "无法关闭旧连接窗口")?;
@@ -895,11 +895,11 @@ async fn delete_connection(
     {
         return android::call(&app, "delete", serde_json::json!({ "id": id })).await;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         return tabs::delete(&app, &id);
     }
-    #[cfg(not(any(target_os = "android", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
     {
         let label = format!("dsh-{id}");
         let view = if let Some(view) = app.get_webview_window(&label) {
@@ -966,7 +966,7 @@ async fn close_tab(
     connection_id(&id)?;
     tabs_api::close(&app, &id)
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod tabs_api {
     use super::*;
     pub type Snapshot = tabs::TabSnapshot;
@@ -987,7 +987,7 @@ mod tabs_api {
         snapshot(app)
     }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod tabs_api {
     pub type Snapshot = serde_json::Value;
     pub fn snapshot(_app: &tauri::AppHandle) -> Result<Snapshot, String> {
@@ -1043,7 +1043,7 @@ pub fn run() {
             config_io::open_config_source
         ])
         .setup(|app| {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             tabs::install(app)?;
 
             Ok(())
@@ -1060,6 +1060,7 @@ pub fn run() {
                     let _ = window.maximize();
                 }
             }
+            // RunEvent::Reopen is a macOS-only variant; Windows never compiles it.
             #[cfg(target_os = "macos")]
             if matches!(_event, tauri::RunEvent::Reopen { .. }) {
                 tabs::reveal(_app);

@@ -631,13 +631,29 @@ pub fn delete(app: &tauri::AppHandle, id: &str) -> Result<(), String> {
         } else {
             // A temporary hidden child requests system clearing for the same per-node data store.
             let window = app.get_window("main").ok_or("主窗口不可用")?;
+            let mut builder = tauri::webview::WebviewBuilder::new(
+                format!("clear-{id}"),
+                WebviewUrl::External("about:blank".parse().unwrap()),
+            );
+            #[cfg(target_os = "macos")]
+            {
+                builder = builder.data_store_identifier(partition_id(id));
+            }
+            // data_store_identifier is a no-op on Windows, so the clear child must
+            // target the same per-node data_directory the tab itself uses.
+            #[cfg(target_os = "windows")]
+            {
+                builder = builder.data_directory(
+                    app.path()
+                        .app_data_dir()
+                        .map_err(|_| "无法定位分区目录")?
+                        .join("partitions")
+                        .join(id),
+                );
+            }
             let view = window
                 .add_child(
-                    tauri::webview::WebviewBuilder::new(
-                        format!("clear-{id}"),
-                        WebviewUrl::External("about:blank".parse().unwrap()),
-                    )
-                    .data_store_identifier(partition_id(id)),
+                    builder,
                     tauri::LogicalPosition::new(0., 56.),
                     tauri::LogicalSize::new(1., 1.),
                 )
@@ -674,38 +690,72 @@ pub fn reveal(app: &tauri::AppHandle) {
         .store(false, Ordering::SeqCst);
     let _ = apply_visibility(app);
 }
+pub fn is_tab_menu_action(action: &str) -> bool {
+    matches!(action, "manager" | "new" | "close")
+}
 pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-    let manager = MenuItem::with_id(app, "manager", "节点管理", true, Some("CmdOrCtrl+1"))?;
-    let new = MenuItem::with_id(app, "new", "新建连接标签", true, Some("CmdOrCtrl+T"))?;
-    let close = MenuItem::with_id(app, "close", "关闭当前标签", true, Some("CmdOrCtrl+W"))?;
-    let file = Submenu::with_items(app, "文件", true, &[&manager, &new, &close])?;
-    let about = PredefinedMenuItem::about(app, None, None)?;
-    let quit = PredefinedMenuItem::quit(app, None)?;
-    let application = Submenu::with_items(app, "DSH Client", true, &[&about, &quit])?;
-    let edit = Submenu::with_items(
-        app,
-        "编辑",
-        true,
-        &[
-            &PredefinedMenuItem::undo(app, None)?,
-            &PredefinedMenuItem::redo(app, None)?,
-            &PredefinedMenuItem::cut(app, None)?,
-            &PredefinedMenuItem::copy(app, None)?,
-            &PredefinedMenuItem::paste(app, None)?,
-            &PredefinedMenuItem::select_all(app, None)?,
-        ],
-    )?;
-    app.set_menu(Menu::with_items(app, &[&application, &file, &edit])?)?;
-    app.on_menu_event(|app, event| {
-        let action = event.id().as_ref();
-        if ["manager", "new", "close"].contains(&action) {
-            if let Some(shell) = app.get_webview("main") {
-                let _ = shell.emit("tab-action", serde_json::json!({"action":action}));
+    #[cfg(target_os = "macos")]
+    {
+        let manager = MenuItem::with_id(app, "manager", "节点管理", true, Some("CmdOrCtrl+1"))?;
+        let new = MenuItem::with_id(app, "new", "新建连接标签", true, Some("CmdOrCtrl+T"))?;
+        let close = MenuItem::with_id(app, "close", "关闭当前标签", true, Some("CmdOrCtrl+W"))?;
+        let file = Submenu::with_items(app, "文件", true, &[&manager, &new, &close])?;
+        let about = PredefinedMenuItem::about(app, None, None)?;
+        let quit = PredefinedMenuItem::quit(app, None)?;
+        let application = Submenu::with_items(app, "DSH Client", true, &[&about, &quit])?;
+        let edit = Submenu::with_items(
+            app,
+            "编辑",
+            true,
+            &[
+                &PredefinedMenuItem::undo(app, None)?,
+                &PredefinedMenuItem::redo(app, None)?,
+                &PredefinedMenuItem::cut(app, None)?,
+                &PredefinedMenuItem::copy(app, None)?,
+                &PredefinedMenuItem::paste(app, None)?,
+                &PredefinedMenuItem::select_all(app, None)?,
+            ],
+        )?;
+        app.set_menu(Menu::with_items(app, &[&application, &file, &edit])?)?;
+        app.on_menu_event(|app, event| {
+            let action = event.id().as_ref();
+            if is_tab_menu_action(action) {
+                if let Some(shell) = app.get_webview("main") {
+                    let _ = shell.emit("tab-action", serde_json::json!({"action":action}));
+                }
+                reveal(app);
             }
-            reveal(app);
-        }
-    });
+        });
+    }
+    // Windows has no NSMenu: one 「文件」 submenu carries the tab actions plus
+    // quit, all through the same cross-platform tauri::menu items.
+    #[cfg(target_os = "windows")]
+    {
+        let manager = MenuItem::with_id(app, "manager", "节点管理", true, Some("CmdOrCtrl+1"))?;
+        let new = MenuItem::with_id(app, "new", "新建连接标签", true, Some("CmdOrCtrl+T"))?;
+        let close = MenuItem::with_id(app, "close", "关闭当前标签", true, Some("CmdOrCtrl+W"))?;
+        let separator = PredefinedMenuItem::separator(app)?;
+        let quit = MenuItem::with_id(app, "quit", "退出", true, Some("CmdOrCtrl+Q"))?;
+        let file = Submenu::with_items(
+            app,
+            "文件",
+            true,
+            &[&manager, &new, &close, &separator, &quit],
+        )?;
+        app.set_menu(Menu::with_items(app, &[&file])?)?;
+        app.on_menu_event(|app, event| {
+            let action = event.id().as_ref();
+            if is_tab_menu_action(action) {
+                if let Some(shell) = app.get_webview("main") {
+                    let _ = shell.emit("tab-action", serde_json::json!({"action":action}));
+                }
+                reveal(app);
+            } else if action == "quit" {
+                app.exit(0);
+            }
+        });
+    }
     if let Some(window) = app.get_window("main") {
         let handle = app.handle().clone();
         let owned = window.clone();
@@ -776,6 +826,15 @@ mod tests {
         assert!(!tabs.mark_failed(&retry, 1));
         tabs.close("a");
         assert!(ensure_active(&retry).is_err());
+    }
+    #[test]
+    fn menu_action_routes_to_reveal() {
+        assert!(is_tab_menu_action("manager"));
+        assert!(is_tab_menu_action("new"));
+        assert!(is_tab_menu_action("close"));
+        assert!(!is_tab_menu_action("quit"));
+        assert!(!is_tab_menu_action(""));
+        assert!(!is_tab_menu_action("Manager"));
     }
     #[test]
     fn layout_reserves_the_tabbar_below_the_system_titlebar() {
