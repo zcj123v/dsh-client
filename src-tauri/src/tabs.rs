@@ -477,12 +477,12 @@ pub async fn open_connection(
         let builder = tauri::webview::WebviewBuilder::new(&label, WebviewUrl::External(target))
             .initialization_script(format!(
                 "{}\n{}",
-                downloads::file_actions_initialization_script(),
+                super::diagnostics::file_actions_initialization_script(),
                 super::diagnostics::initialization_script()
             ))
             .data_store_identifier(partition_id(&record.id))
             .disable_drag_drop_handler()
-            .on_document_title_changed(|_, title| downloads::diagnose_title(&title))
+            .on_document_title_changed(|_, title| super::diagnostics::diagnose_title(&title))
             .on_page_load(|view, payload| {
                 if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                     if payload.url().query_pairs().any(|(key, _)| key == "token") {
@@ -490,7 +490,7 @@ pub async fn open_connection(
                             "history.replaceState(null, '', location.pathname + location.hash)",
                         );
                     }
-                    let _ = view.eval(downloads::file_actions_probe_script());
+                    let _ = view.eval(super::diagnostics::file_actions_probe_script());
                     let _ = view.eval(super::diagnostics::page_snapshot_eval_script());
                 }
             })
