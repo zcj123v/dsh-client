@@ -768,14 +768,14 @@ fn install_recovery_events(app: &tauri::AppHandle, id: &str, base: &tauri::Url) 
     let app = app.clone();
     let id = id.to_owned();
     let base = base.clone();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let tab_session = app
         .state::<Connections>()
         .tabs
         .lock()
         .ok()
         .and_then(|tabs| tabs.get(&id));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let tab_generation = tab_session
         .as_ref()
         .map(|session| session.generation.load(Ordering::SeqCst))
@@ -800,7 +800,7 @@ fn install_recovery_events(app: &tauri::AppHandle, id: &str, base: &tauri::Url) 
                 return;
             }
             if status == "failed" {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 if let Some(session) = tab_session.as_ref() {
                     tabs::mark_transport_failed(&app, session, tab_generation);
                 }
@@ -1051,9 +1051,10 @@ pub fn run() {
         .build(context)
         .expect("无法启动 DSH Client")
         .run(|_app, _event| {
-            // On Windows every connection is its own window with no tab bar,
-            // so a small manager window just gets in the way. Maximizing in
-            // `setup` is undone by the first show; Ready is after that.
+            // On Windows the single manager window hosts every connection as a
+            // tab; the 1180x780 default leaves it small on desktop screens, so
+            // start maximized. Maximizing in `setup` is undone by the first
+            // show; Ready is after that.
             #[cfg(windows)]
             if let tauri::RunEvent::Ready = _event {
                 if let Some(window) = _app.get_webview_window("main") {
