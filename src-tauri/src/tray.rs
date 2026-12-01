@@ -186,13 +186,16 @@ const FORWARD_PORT_RANGE: (u16, u16) = (40000, 59999);
 
 /// 枚举脚本：每个 `ssh.exe` 输出一行压缩 JSON（`ProcessId`、
 /// `ParentProcessId`、`ParentAlive`、`CommandLine`）。父进程存活用
-/// `Get-Process -Id` 三态探测：`-ErrorAction Stop` 升级成终止错误后，
-/// 只有「找不到进程」（`ProcessCommandException`）算确认已死，
-/// 任何其他失败（拒绝访问等）落到通用 `catch` 记为 `unknown`，
+/// `Get-Process -Id` 三态探测，**只有** `NoProcessFoundForGivenId` 这个
+/// 错误 id 才算确认已死：`ProcessCommandException` 这个异常类是
+/// Get-Process 一整族错误（含对存活进程的 PermissionDenied，例如
+/// `CouldnotEnumerateModules`）的公共包装，凭异常类分类会把活父进程
+/// 误判成死；凭 `FullyQualifiedErrorId` 精确到「找不到」这一个错误。
+/// 任何其他结果（别的错误 id、别的异常、拒绝访问）一律 `unknown`，
 /// 调用方按未知处理、绝不当成死。不假设父 pid 为 0 就代表已死。
 /// 脚本只用单引号，经 `Command` 传参不会被二次转义破坏。
 #[cfg(windows)]
-const ENUMERATE_SCRIPT: &str = "Get-CimInstance Win32_Process -Filter 'Name=''ssh.exe''' | ForEach-Object { $pp = $_.ParentProcessId; try { $null = Get-Process -Id $pp -ErrorAction Stop; $alive = 'yes' } catch [Microsoft.PowerShell.Commands.ProcessCommandException] { $alive = 'no' } catch { $alive = 'unknown' }; [PSCustomObject]@{ ProcessId = $_.ProcessId; ParentProcessId = $pp; ParentAlive = $alive; CommandLine = $_.CommandLine } | ConvertTo-Json -Compress }";
+const ENUMERATE_SCRIPT: &str = "Get-CimInstance Win32_Process -Filter 'Name=''ssh.exe''' | ForEach-Object { $pp = $_.ParentProcessId; try { $null = Get-Process -Id $pp -ErrorAction Stop; $alive = 'yes' } catch [Microsoft.PowerShell.Commands.ProcessCommandException] { if ($_.FullyQualifiedErrorId -like 'NoProcessFoundForGivenId*') { $alive = 'no' } else { $alive = 'unknown' } } catch { $alive = 'unknown' }; [PSCustomObject]@{ ProcessId = $_.ProcessId; ParentProcessId = $pp; ParentAlive = $alive; CommandLine = $_.CommandLine } | ConvertTo-Json -Compress }";
 
 /// 结束遗留的孤儿转发并返回杀掉的进程数。
 ///
