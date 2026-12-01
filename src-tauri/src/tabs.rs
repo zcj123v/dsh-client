@@ -124,6 +124,7 @@ pub fn content_layout(region: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
 /// Wry's child coordinates cover the full-size NSView, including the titlebar.
 /// AppKit's public contentLayoutRect identifies the unobscured HTML viewport.
 /// Read it on the main thread and convert it to the parent's top-left coordinates.
+#[cfg(target_os = "macos")]
 fn content_region(app: &tauri::AppHandle) -> Result<(f64, f64, f64, f64), String> {
     let shell = app.get_webview("main").ok_or("管理页面不可用")?;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -150,6 +151,20 @@ fn content_region(app: &tauri::AppHandle) -> Result<(f64, f64, f64, f64), String
         .map_err(|_| "无法读取窗口内容区域")?;
     rx.recv_timeout(Duration::from_secs(2))
         .map_err(|_| "窗口尺寸读取超时")?
+}
+/// Windows child coordinates start at the client area's top-left, which already
+/// excludes the titlebar; report the whole client area in logical pixels.
+#[cfg(target_os = "windows")]
+fn content_region(app: &tauri::AppHandle) -> Result<(f64, f64, f64, f64), String> {
+    let window = app.get_window("main").ok_or("主窗口不可用")?;
+    let size = window.inner_size().map_err(|_| "窗口尺寸不可用")?;
+    let scale = window.scale_factor().map_err(|_| "缩放系数不可用")?;
+    Ok((
+        0.,
+        0.,
+        (size.width as f64 / scale) as f64,
+        (size.height as f64 / scale) as f64,
+    ))
 }
 pub fn snapshot(app: &tauri::AppHandle) -> Result<TabSnapshot, String> {
     Ok(app
@@ -235,6 +250,7 @@ pub fn close(app: &tauri::AppHandle, id: &str) -> Result<(), String> {
         Ok(())
     };
     stop_tunnel(app, id);
+    #[cfg(target_os = "macos")]
     {
         let state = app.state::<Connections>();
         let mut targets = state.ssh.lock().map_err(|_| "SSH 状态不可用")?;
@@ -357,6 +373,7 @@ pub async fn open_connection(
         .get(&record.id)
         .cloned()
         .ok_or("标签已关闭")?;
+    #[cfg(target_os = "macos")]
     if record.mode != "ssh-forward" {
         let state = app.state::<Connections>();
         let mut targets = state.ssh.lock().map_err(|_| "SSH 状态不可用")?;
@@ -401,19 +418,38 @@ pub async fn open_connection(
         stop_tunnel(app, &record.id);
     }
     let mut pending: Option<TunnelAttempt> = None;
+    #[cfg(target_os = "macos")]
     let mut ssh_target = None;
     let base = match record.mode.as_str() {
         "direct" => direct_url(record.url.as_deref().ok_or("缺少 DSH 地址")?)?,
         "ssh-forward" => {
-            app.state::<Connections>()
-                .ssh
-                .lock()
-                .map_err(|_| "SSH 状态不可用")?
-                .remove(&record.id);
+            #[cfg(target_os = "macos")]
+            {
+                app.state::<Connections>()
+                    .ssh
+                    .lock()
+                    .map_err(|_| "SSH 状态不可用")?
+                    .remove(&record.id);
+            }
             let port = local_port(&record.id);
             let reservation =
                 TcpListener::bind(("127.0.0.1", port)).map_err(|_| "本地转发端口被占用")?;
+            #[cfg(target_os = "macos")]
             let config = downloads::resolve_ssh_config(app, record.ssh_config.as_deref())?;
+            // macOS resolves through downloads::resolve_ssh_config; Windows maps the
+            // option itself because the download module does not compile there.
+            #[cfg(target_os = "windows")]
+            let config = match record.ssh_config.as_deref() {
+                None | Some("default") => None,
+                Some("none") => Some(std::path::PathBuf::from("NUL")),
+                Some("fleet") => Some(
+                    app.path()
+                        .home_dir()
+                        .map_err(|_| "无法定位 SSH 配置")?
+                        .join(".ssh/dsh-fleet-config"),
+                ),
+                _ => return Err("SSH 配置选项无效".into()),
+            };
             let profile = record.ssh_profile.clone().ok_or("缺少 SSH Host")?;
             let user = record.ssh_user.clone().filter(|u| !u.is_empty());
             let args = ssh_args(
@@ -423,11 +459,14 @@ pub async fn open_connection(
                 port,
                 config.as_ref().and_then(|p| p.to_str()),
             )?;
-            ssh_target = Some(downloads::SshTarget {
-                profile,
-                user,
-                config,
-            });
+            #[cfg(target_os = "macos")]
+            {
+                ssh_target = Some(downloads::SshTarget {
+                    profile,
+                    user,
+                    config,
+                });
+            }
             let base = tauri::Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
             login_url(base.clone(), token.as_deref())?;
             ensure_active(&session)?;
@@ -445,6 +484,7 @@ pub async fn open_connection(
             pending = Some(TunnelAttempt {
                 rollback: Some(Box::new(move || {
                     stop_tunnel_state(&rollback_app.state::<Connections>(), &id, Some(&expected));
+                    #[cfg(target_os = "macos")]
                     if let Ok(mut targets) = rollback_app.state::<Connections>().ssh.lock() {
                         downloads::remove_ssh_target(&mut targets, &id);
                     }
@@ -474,13 +514,12 @@ pub async fn open_connection(
         let popup_base = base.clone();
         let popup_session = Arc::downgrade(&session);
         let popup_label = label.clone();
-        let builder = tauri::webview::WebviewBuilder::new(&label, WebviewUrl::External(target))
+        let mut builder = tauri::webview::WebviewBuilder::new(&label, WebviewUrl::External(target))
             .initialization_script(format!(
                 "{}\n{}",
                 super::diagnostics::file_actions_initialization_script(),
                 super::diagnostics::initialization_script()
             ))
-            .data_store_identifier(partition_id(&record.id))
             .disable_drag_drop_handler()
             .on_document_title_changed(|_, title| super::diagnostics::diagnose_title(&title))
             .on_page_load(|view, payload| {
@@ -517,6 +556,20 @@ pub async fn open_connection(
                 }
                 tauri::webview::NewWindowResponse::Deny
             });
+        #[cfg(target_os = "macos")]
+        {
+            builder = builder.data_store_identifier(partition_id(&record.id));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            builder = builder.data_directory(
+                app.path()
+                    .app_data_dir()
+                    .map_err(|_| "无法定位分区目录")?
+                    .join("partitions")
+                    .join(&record.id),
+            );
+        }
         let window = app.get_window("main").ok_or("主窗口不可用")?;
         let (x, y, w, h) = content_layout(content_region(app)?);
         let view = window
@@ -543,6 +596,7 @@ pub async fn open_connection(
             .lock()
             .map_err(|_| "连接状态不可用")?
             .insert(record.id.clone(), base.clone());
+        #[cfg(target_os = "macos")]
         if record.mode == "ssh-forward" {
             app.state::<Connections>()
                 .ssh

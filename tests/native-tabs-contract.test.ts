@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { parseTabsSnapshot, supportsNativeTabs } from '../src/native-tabs'
 
 describe('supportsNativeTabs', () => {
-  it('enables native tabs only for macOS user agents', () => {
+  it('enables native tabs for macOS and Windows user agents', () => {
     expect(supportsNativeTabs('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.4 Safari/605.1.15')).toBe(true)
     expect(supportsNativeTabs('Mozilla/5.0 (Mac OS X 10.15.7) AppleWebKit/605.1.15')).toBe(true)
-    expect(supportsNativeTabs('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0')).toBe(false)
+    expect(supportsNativeTabs('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0')).toBe(true)
     expect(supportsNativeTabs('Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0')).toBe(false)
     expect(supportsNativeTabs('Mozilla/5.0 (Linux; Android 15; Pixel) Chrome/131.0.0.0')).toBe(false)
     expect(supportsNativeTabs('Node.js/26')).toBe(false)

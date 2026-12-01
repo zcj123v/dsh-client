@@ -11,7 +11,7 @@ mod notify;
 mod policy;
 #[cfg(not(target_os = "android"))]
 mod recovery;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod tabs;
 use policy::*;
 use serde::Deserialize;

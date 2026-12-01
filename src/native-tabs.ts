@@ -12,9 +12,9 @@ export interface TabsSnapshot {
   activeId: string | null
 }
 
-/** Native tabs are enabled only on macOS, per the approved macOS-tabs design; other platforms keep the legacy UI. */
+/** Native tabs are enabled on macOS and Windows; other platforms keep the legacy UI. */
 export function supportsNativeTabs(userAgent: string): boolean {
-  return /Macintosh|Mac OS X/i.test(userAgent)
+  return /Macintosh|Mac OS X|Windows/i.test(userAgent)
 }
 
 const TAB_STATES: readonly NativeTabState[] = ['opening', 'ready', 'failed']

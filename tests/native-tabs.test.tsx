@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 
 const MAC_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15'
 const WINDOWS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+const LINUX_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
 interface HarnessTab { id: string; name: string; state: 'opening' | 'ready' | 'failed'; generation: number }
 interface HarnessSnapshot { tabs: HarnessTab[]; activeId: string | null }
@@ -196,8 +197,17 @@ it('opening from the management page switches an existing tab unless an explicit
   expect(invoked('open_node')[0]!.args?.token).toBe('TOKEN_SENTINEL')
 })
 
-it('keeps the legacy single-page UI on non-macOS platforms', async () => {
+it('renders the native tab shell on Windows like macOS', async () => {
   Object.defineProperty(window.navigator, 'userAgent', { value: WINDOWS_UA, configurable: true })
+  localStorage.setItem('dsh-client.connections.v1', JSON.stringify([nodeA]))
+  await renderApp()
+  expect(screen.getByRole('tablist')).toBeTruthy()
+  expect(screen.getByRole('button', { name: '新建连接标签' })).toBeTruthy()
+  expect(invoked('list_tabs')).toHaveLength(1)
+})
+
+it('keeps the legacy single-page UI on platforms without native tabs', async () => {
+  Object.defineProperty(window.navigator, 'userAgent', { value: LINUX_UA, configurable: true })
   localStorage.setItem('dsh-client.connections.v1', JSON.stringify([nodeA]))
   await renderApp()
   expect(screen.queryByRole('tablist')).toBeNull()
