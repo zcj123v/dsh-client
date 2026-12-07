@@ -1,11 +1,18 @@
 // @ts-nocheck -- Rust executes this JavaScript-compatible .ts source directly.
 /**
- * Minimal desktop adapter injected only into macOS node content WebViews.
+ * Desktop adapter injected into node content WebViews (macOS and Windows).
  * This file intentionally stays valid JavaScript after its module exports are
  * removed, so Rust can initialize the exact tested implementation natively.
- * Because that strip only covers the single `export function
- * installFileActionsBridge` prefix, every helper below stays a plain
+ * Because that strip only covers the installer's single exported
+ * declaration (`installFileActionsBridge`), every helper below stays a plain
  * module-level function with no `export` of its own.
+ *
+ * The native save bridge (`root.dshDesktop.fileActions` + the official
+ * ui-file-actions save override) is macOS-only: only that platform ships the
+ * `save_download` command. On platforms without it the install call passes
+ * `nativeSaveSupported = false`, which skips both save hooks but keeps the
+ * diagnostics hooks below, so page diagnosis works everywhere while the
+ * official file save stays official.
  *
  * @typedef {{url: string, name?: string, mediaType?: string, mode: 'download' | 'saveAs'}} SaveRequest
  * @typedef {{status: 'cancelled'} | {status: 'saved', path: string}} SaveOutcome
@@ -356,9 +363,23 @@ function hookModuleLoaderProperty(root, targetId, wrapSave) {
 
 /**
  * @param {BridgeRoot} root
- * @returns {DesktopFileActions}
+ * @param {boolean} [nativeSaveSupported=true] whether the Rust side has the
+ *   macOS-only `save_download` command (the Rust generator passes
+ *   `cfg!(target_os = "macos")`).
+ * @returns {DesktopFileActions | null} the bridge, or null on platforms
+ *   without native save.
  */
-export function installFileActionsBridge(root) {
+export function installFileActionsBridge(root, nativeSaveSupported = true) {
+  if (!nativeSaveSupported) {
+    // No native save command exists here: exposing `root.dshDesktop.fileActions`
+    // or wrapping the official ui-file-actions registration would reroute every
+    // page save into an unknown command. The official save stays official while
+    // the diagnostics hooks keep running. targetId null never matches a module
+    // id, so the file-actions registration passes through unwrapped and only
+    // the sidebar / documentpreview / session hooks wrap.
+    hookModuleLoaderProperty(root, null, null)
+    return null
+  }
   if (root.dshDesktop?.fileActions) {
     diagnose(root, 'bridge-existing')
     return root.dshDesktop.fileActions

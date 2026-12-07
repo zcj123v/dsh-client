@@ -164,6 +164,75 @@ describe('installFileActionsBridge', () => {
   })
 })
 
+describe('installFileActionsBridge without native save (Windows)', () => {
+  // `save_download` is macOS-only: with the flag false the bridge must not
+  // expose root.dshDesktop.fileActions nor wrap the official ui-file-actions
+  // registration, so the official save keeps running and never reaches an
+  // unknown command. The diagnostics hooks and loader timing still install.
+  function officialModule() {
+    const officialRead = vi.fn(async () => ({ ok: true }))
+    const officialSave = vi.fn(async (source: { read: () => Promise<unknown> }) => {
+      await source.read()
+      return { status: 'saved' }
+    })
+    const registration = {
+      id: '@deepseek-ai/dsh-client-ui-file-actions',
+      factory: () => ({
+        inject: [],
+        apply(ctx: { provide: (n: string, v: unknown) => void }) {
+          ctx.provide('fileActions', { canSaveAs: true, save: officialSave, copyImage: async () => {} })
+        },
+      }),
+    }
+    return { officialRead, officialSave, registration }
+  }
+
+  it('keeps the official save official and never invokes save_download', async () => {
+    const { invoke, root } = fixture()
+    const registered = new Map<string, { id: string; factory: (require: unknown) => unknown }>()
+    const loader = { load(record: { id: string; factory: unknown }) { registered.set(record.id, record as never) } }
+    Object.assign(root, { __ModuleLoader__: loader })
+
+    const result = installFileActionsBridge(root, false)
+    expect(result).toBeNull()
+    expect((root as unknown as { dshDesktop?: unknown }).dshDesktop).toBeUndefined()
+
+    const { officialRead, registration } = officialModule()
+    loader.load(registration)
+    const provided: Record<string, unknown> = {}
+    const ctx = { provide: (n: string, v: unknown) => { provided[n] = v } }
+    const officialExports = registered.get('@deepseek-ai/dsh-client-ui-file-actions')!.factory({}) as {
+      apply: (ctx: { provide: (n: string, v: unknown) => void }) => void
+    }
+    officialExports.apply(ctx)
+    const actions = provided.fileActions as { save: (s: unknown, m: string) => Promise<unknown>; canSaveAs: boolean }
+
+    const source = { url: 'http://127.0.0.1:40286/api/file?path=/x.apk', name: 'x.apk', read: officialRead }
+    await actions.save(source, 'download')
+    expect(officialRead).toHaveBeenCalled()
+    expect(invoke.mock.calls.filter(call => call[0] === 'save_download')).toHaveLength(0)
+    expect(actions.canSaveAs).toBe(true)
+  })
+
+  it('still installs the diagnostics hooks through the wrapped loader', () => {
+    const { root } = fixture()
+    const registered = new Map<string, { id: string; factory: (require: unknown) => unknown }>()
+    Object.assign(root, { __ModuleLoader__: { load(record: { id: string; factory: unknown }) { registered.set(record.id, record as never) } } })
+    installFileActionsBridge(root, false)
+    const registration = {
+      id: '@deepseek-ai/dsh-client-ui-sidebar-documentpreview',
+      factory: () => ({ inject: ['sidebarRightTabs'], apply() {} }),
+    }
+    ;(root as unknown as { __ModuleLoader__: { load: (record: unknown) => void } }).__ModuleLoader__.load(registration)
+    const state = () => (root as unknown as { __dshDocumentPreviewState: string }).__dshDocumentPreviewState
+    expect(state()).toBe('registered')
+    const exports = registration.factory({}) as { apply: () => void }
+    expect(state()).toBe('materialized')
+    exports.apply()
+    expect(state()).toBe('apply-returned')
+  })
+})
+
 describe('official ui-file-actions module hook', () => {
   it('wraps the official file-actions factory so save skips source.read', async () => {
     const { invoke, root } = fixture()

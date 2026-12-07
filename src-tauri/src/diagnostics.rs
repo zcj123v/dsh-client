@@ -279,12 +279,19 @@ pub fn diagnose_title(title: &str) {
     }
 }
 
+/// The save bridge is macOS-only: `save_download` is registered only there,
+/// so on Windows the generated call passes `false` and the bridge keeps just
+/// the diagnostics hooks (loader timing, sidebar, preview, session) while
+/// the official page save stays official.
 pub fn file_actions_initialization_script() -> String {
     let source = include_str!("../../src/file-actions.ts").replace(
         "export function installFileActionsBridge",
         "function installFileActionsBridge",
     );
-    format!("(() => {{\n{source}\ninstallFileActionsBridge(window);\n}})();")
+    format!(
+        "(() => {{\n{source}\ninstallFileActionsBridge(window, {});\n}})();",
+        cfg!(target_os = "macos")
+    )
 }
 
 pub fn file_actions_probe_script() -> &'static str {
@@ -450,6 +457,15 @@ mod tests {
         assert!(snapshot.contains("eval(pageSnapshotScript)"));
         assert!(snapshot.contains("report_page_snapshot"));
         assert!(!snapshot.contains("export "));
+        // The save override is macOS-only (save_download exists only there):
+        // the generated call must pass the platform flag explicitly.
+        let file_actions = file_actions_initialization_script();
+        assert!(file_actions.contains(&format!(
+            "installFileActionsBridge(window, {})",
+            cfg!(target_os = "macos")
+        )));
+        assert!(!file_actions.contains("installFileActionsBridge(window)\n"));
+        assert!(!file_actions.contains("export "));
     }
 
     #[test]

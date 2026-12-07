@@ -6,13 +6,17 @@
 
 /// 判断一条 `ssh` 命令行是否是我们遗留的孤儿转发。
 ///
-/// 纯函数，全部平台编译：命令行首 token 是 `ssh`、含
-/// `-L 127.0.0.1:<port>:`、`<port>` 落在 `port_range` 段内、且父进程
-/// **确认已死**（`parent_alive == Some(false)`）才返回 `Some(port)`。
-/// `Some(true)`（父进程活着）与 `None`（探测结果未知——拒绝访问等）
-/// 一律 `None`：宁可漏杀，不可误杀。生产调用方只有 Windows 的
-/// `cleanup_orphan_forwarders`，测试在所有桌面平台运行，所以非
-/// Windows 的非测试构建里没有调用方。
+/// 纯函数，全部平台编译：命令行首 token（剥掉包裹的双引号后）是
+/// `ssh`、含 `-L 127.0.0.1:<port>:`、`<port>` 落在 `port_range` 段内、
+/// 且父进程**确认已死**（`parent_alive == Some(false)`）才返回
+/// `Some(port)`。首 token 要兼容两种形态：手工命令行是裸 `ssh`，而
+/// 本客户端自己 spawn 的进程是 `"ssh"`——Rust 在 Windows 上构造
+/// 命令行（`make_command_line`）**总是给 argv[0] 加引号**，真实
+/// 隧道的命令行以 `"ssh"` 开头，只认裸形态会让清理永远漏掉自己的
+/// 转发。`Some(true)`（父进程活着）与 `None`（探测结果未知——
+/// 拒绝访问等）一律 `None`：宁可漏杀，不可误杀。生产调用方只有
+/// Windows 的 `cleanup_orphan_forwarders`，测试在所有桌面平台运行，
+/// 所以非 Windows 的非测试构建里没有调用方。
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub fn is_our_orphan_forwarder(
     command_line: &str,
@@ -22,7 +26,14 @@ pub fn is_our_orphan_forwarder(
     if parent_alive != Some(false) {
         return None;
     }
-    if command_line.split_whitespace().next() != Some("ssh") {
+    // `Command::new("ssh")` 在 Windows 上落成 `"ssh"`（argv[0] 恒被
+    // 引号包裹），别的进程的命令行两种形态都可能有：剥掉首 token
+    // 两侧的双引号再比较，其余条件不变。
+    if !command_line
+        .split_whitespace()
+        .next()
+        .is_some_and(|token| token.trim_matches('"') == "ssh")
+    {
         return None;
     }
     let forward = command_line.split("-L 127.0.0.1:").nth(1)?;
@@ -128,6 +139,39 @@ mod tests {
             is_our_orphan_forwarder("codex app-server proxy", Some(false), r),
             None,
             "not ssh"
+        );
+    }
+
+    #[test]
+    fn quoted_argv0_from_a_real_client_spawn_still_matches() {
+        let r = (40000, 59999);
+        // Rust's Windows make_command_line always quotes argv[0], so the
+        // command line of a tunnel the client itself spawned starts with
+        // `"ssh"`; the options mirror policy::ssh_args output verbatim.
+        let quoted = concat!(
+            "\"ssh\" -N -T -o BatchMode=yes -o StrictHostKeyChecking=yes ",
+            "-o ExitOnForwardFailure=yes -o ConnectTimeout=8 ",
+            "-o ServerAliveInterval=15 -o ServerAliveCountMax=3 ",
+            "-L 127.0.0.1:45499:127.0.0.1:3080 zhangchengjie@192.168.110.226"
+        );
+        assert_eq!(
+            is_our_orphan_forwarder(quoted, Some(false), r),
+            Some(45499),
+            "quoted argv[0] is how the client really spawns ssh on Windows"
+        );
+        assert_eq!(
+            is_our_orphan_forwarder(quoted, Some(true), r),
+            None,
+            "quoted form with a live parent is not an orphan"
+        );
+        assert_eq!(
+            is_our_orphan_forwarder(
+                "\"scp\" -L 127.0.0.1:45499:127.0.0.1:3080 u@h",
+                Some(false),
+                r
+            ),
+            None,
+            "quote stripping must not loosen the executable check"
         );
     }
 
@@ -267,8 +311,24 @@ fn kill_forwarder(pid: u32) -> bool {
         .is_ok_and(|result| result.status.success())
 }
 
+/// 托盘唤回主窗口：先 `unminimize` 再走共享的 `reveal`。
+///
+/// `apply_visibility`（`tabs::reveal` 的落点）只 `show` + `set_focus`；
+/// 从最小化状态出发，Tao 拒绝 `set_focus`、`show` 也不会还原最小化，
+/// 托盘点击就「什么都没发生」。托盘的两个入口（左键单击与「显示窗口」
+/// 菜单项）都走这里，先清掉最小化状态再唤回。macOS 没有 Windows 式
+/// 托盘（Dock 负责唤回），不经过此路径，行为不变。
+#[cfg(windows)]
+fn reveal_from_tray(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(window) = app.get_window("main") {
+        let _ = window.unminimize();
+    }
+    super::tabs::reveal(app);
+}
+
 /// 建系统托盘：图标用应用默认图标，菜单「显示窗口」「退出」，左键单击
-/// 唤回主窗口（`tabs::reveal`），右键弹菜单。托盘由 Tauri 的资源表持有，
+/// 唤回主窗口（`reveal`），右键弹菜单。托盘由 Tauri 的资源表持有，
 /// `build` 返回的句柄可以直接丢弃。
 #[cfg(windows)]
 pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -286,7 +346,7 @@ pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         // 左键单击留给「唤回窗口」，菜单只由右键弹出。
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "show" => super::tabs::reveal(app),
+            "show" => reveal_from_tray(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -297,7 +357,7 @@ pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 ..
             } = event
             {
-                super::tabs::reveal(tray.app_handle());
+                reveal_from_tray(tray.app_handle());
             }
         })
         .build(app)?;
