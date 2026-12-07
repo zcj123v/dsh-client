@@ -7,10 +7,11 @@
 | 平台 | 状态 |
 | --- | --- |
 | macOS 14+ arm64 | 0.4.1 已实机验收：原生标签栏、节点入口链、SSH 文件下载、文件预览、节点页面诊断。`.13` 当前安装对应提交 `fbe8faa`，带回滚备份；发布说明见 [docs/operations/macos-0.4.1-current.md](docs/operations/macos-0.4.1-current.md) |
-| Windows / Linux x64 | 保留每连接独立窗口形态（无标签栏 / 下载 / 诊断 / 挂钩）；0.3–0.4.1 提交尚未推送到 `main`，这些版本未跑过远端 CI；最近一次三平台 CI 全绿覆盖 0.2.2 时代代码（见时间线）；用户桌面连接验收待做 |
+| Windows x64 | 已构建 NSIS 安装包；原生标签栏 + 系统托盘已实机验收（Windows 11 25H2）；SSH 下载与通知暂不支持 |
+| Linux x64 | CI 通过；仍为每连接独立窗口 |
 | Android arm64 | 0.4.1 arm64 debug APK 已构建；仅 HTTPS 入口 + 一次性 token，不支持 SSH、不需要密钥功能；配置 JSON 导入导出已实现并在 API36 模拟器验证；个人真机与真实 DSH 业务待验 |
 
-0.3–0.4.1 期间的新能力（原生标签、SSH 下载、页面诊断、模块挂钩）均为 macOS 专属实现，已在该平台实机验收；Windows / Linux 与 Android 不包含这些能力。
+0.3–0.4.1 期间的新能力中，原生标签已随 0.4.1 扩展到 Windows（连同新增的系统托盘与启动清理，实机验收见状态表）；SSH 下载、页面诊断、模块挂钩仍为 macOS 专属实现，已在该平台实机验收。Linux 仍为每连接独立窗口；Android 不包含这些桌面能力。
 
 ## 使用
 
@@ -21,6 +22,7 @@
 5. 之后打开时 token 留空即可。认证失效时重新填 token。编辑后保存会关闭旧连接窗口 / 标签，下一次打开采用新配置。桌面 SSH 掉线后最多自动重试 3 次（1/2/4 秒退避），耗尽后点“打开 / 重试”；列表显示恢复状态，但传输恢复不代表认证成功。
 6. 删除连接会关闭窗口 / 标签、停止 SSH，并请求系统异步清除该分区浏览数据；系统 API 不提供同步完成保证，删除后不复用旧分区 ID。
 7. macOS 标签栏：顶部固定“节点管理”标签；点 `＋` 可选已保存节点或新增。已就绪（ready）的标签点击直接切换、不重新加载页面；“连接中”不可重复打开；失败的标签点击重试。点标签 `×` 仅关闭该节点标签并回收对应 SSH 转发，保留节点记录与独立浏览数据。红色关闭按钮只隐藏窗口、保留所有连接，从 Dock 恢复；菜单 `⌘1` 节点管理、`⌘T` 新建标签、`⌘W` 关闭当前标签；`⌘Q` 完全退出并回收全部 SSH。
+   Windows（0.4.1）同一套标签模型：一个窗口、每节点一个标签，切换不重载。红色 `×` 只把窗口收到系统托盘（任务栏图标消失，节点 SSH 转发保持）；左键点托盘图标恢复、页面不重载；右键托盘「显示窗口」/「退出」，「退出」才回收全部 SSH。快捷键 `Ctrl+1` 节点管理、`Ctrl+T` 新建、`Ctrl+W` 关闭当前标签、`Ctrl+Q` 退出。启动时清理上一轮遗留的孤儿 `ssh.exe -L` 转发进程（仅限本客户端端口段 40000–59999 且父进程确认不存在，状态不确定一律跳过），避免「本地转发端口被占用」。Linux 仍为每连接独立窗口。
 8. 文件下载（macOS，SSH 转发连接）：节点页文件卡的“下载”直接落系统下载目录并自动避让重名（从不覆盖既有文件）；“另存为…”走系统保存对话框（确认后替换）。文件内容经该节点既有 SSH 转发以 `cat -- <路径>` 流式传输到本地，不经 HTTP；直连（非 SSH 转发）连接发起保存会返回明确错误。传输中关闭标签会终止远端读取并清理临时文件。详见 [docs/operations/macos-native-download.md](docs/operations/macos-native-download.md)。
 9. 配置 JSON 导入导出：“导入 JSON / 编辑 JSON / 导出 JSON”按钮。导出可保存为文件或复制到剪贴板（桌面走原生对话框 / 系统剪贴板，Android 走 SAF）；导入前预览节点与入口变化并确认，入口目标有变化的节点会换用新浏览分区、需要重新登录。导出包含明文 token 时需二次确认；token 只在内存中，不写入连接配置。
 10. 诊断按钮（macOS）：每个已保存节点的“诊断”按需读取该节点页面的脚本错误、未处理 rejection、已注册侧栏标签页类型、模块加载阶段与文件预览模块生命周期，可复制 JSON。页面功能在客户端失效而浏览器正常时，先用它取证据，不要靠猜。
@@ -79,4 +81,6 @@ shasum -a 256 DSH-Client-arm64.zip
 - **0.4.1 SSH 文件下载**（2026-11-23~25，`3c78f70`…`32b6751`）：节点页“下载 / 另存为…”经既有 SSH 转发 `cat -- <路径>` 流式落盘，不经 HTTP；模块挂钩绕过官方 blob 预读。v2 / v3 实机验收（[macos-native-download.md](docs/operations/macos-native-download.md)）。
 - **0.4.1 配置 JSON 导入导出**（2026-11-25，`0d21192`）：节点配置导入 / 导出 / 编辑，桌面 + Android。
 - **0.4.1 诊断与文件预览修复**（2026-11-27，`6dc5d53`）：每节点页面诊断（错误、rejection、已注册标签页类型、模块阶段）；文件预览失效先以临时 workaround 恢复。
-- **0.4.1 provide-scope 根因修复**（2026-11-28，`fbe8faa`，当前主线）：删除 workaround，挂钩改用 `Object.defineProperty` 定义 own property，不再污染共享 Cordis `provide`；`tests/file-actions-cordis.test.ts` 用真实 Cordis 回归。发布说明与验收证据见 [docs/operations/macos-0.4.1-current.md](docs/operations/macos-0.4.1-current.md)。
+- **0.4.1 provide-scope 根因修复**（2026-11-28，`fbe8faa`）：删除 workaround，挂钩改用 `Object.defineProperty` 定义 own property，不再污染共享 Cordis `provide`；`tests/file-actions-cordis.test.ts` 用真实 Cordis 回归。
+- **0.4.1 会话通知**（2026-11-30，`dd4ae76`、`522857b`）：后台会话完成 / 需要确认 / 出错时发 macOS 系统通知；根因是 Tauri 生成的 Info.plist 缺 `NSPrincipalClass`，补上即可，adhoc 签名足够。
+- **0.4.1 Windows 原生标签**（2026-12-01，`e4218f6`…`93ae8c2`，当前主线）：复用 macOS 标签模型到 Windows——同一注册表、会话代际、SSH 生命周期；新增 Windows 专属的系统托盘（红色 × 收到托盘、节点转发不断）与启动清理孤儿转发进程。顺带修复 Android CI 自 `04c74b1` 起的 `quiet_console` 编译错，并把诊断 IPC 的 ACL 放宽到 Windows。首次三平台 + Android CI 全绿；Windows 11 25H2 实机验收通过。发布说明与验收证据见 [docs/operations/macos-0.4.1-current.md](docs/operations/macos-0.4.1-current.md)。

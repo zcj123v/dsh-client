@@ -28,7 +28,7 @@ SSH 在 spawn 时就进入待清理注册表。窗口销毁、删除连接、打
 
 主导航限制为当前 origin；外链通过系统浏览器，含明显凭据参数或非 HTTP(S) 的跳转拒绝。相同 origin 的 popup 转到当前窗口，复杂 OAuth/popup 流程仍需实机兼容验证。
 
-## 原生标签与子 WebView（macOS）
+## 原生标签与子 WebView（macOS、Windows）
 
 0.4.0 起 macOS 每个节点不再是独立窗口，而是主窗口内的子 WebView（label `dsh-<节点ID>`，`src-tauri/src/tabs.rs`）。标签注册表 `TabRegistry` 是唯一事实源，维护每个标签的 id / name / state / generation；状态机为 `opening → ready | failed`，只有 `ready` 标签可直接切换（不重载页面），`failed` 必须经 `open_node` 重试（复用同一 WebView 会话与新 generation）而非当作可切换标签；关闭先把会话标记 `cancelled`，使在途打开与下载失效。
 
@@ -36,7 +36,9 @@ SSH 在 spawn 时就进入待清理注册表。窗口销毁、删除连接、打
 
 前端 `use-native-tabs` 只收全量快照（初始化 `list_tabs`、后续 `tabs-changed` 事件或命令结果），快照替换本地状态；单调 ticket + “事件永远赢”的失效规则防止陈旧异步回退；同步失败显示固定提示并用 `list_tabs` 重试。菜单事件（⌘1/⌘T/⌘W）经 `tab-action` 事件驱动壳页面；红色关闭按钮只隐藏窗口（`window_hidden`），Dock 重开 `reveal`。
 
-非 macOS：`tabs_api` 三个命令返回“当前平台尚未提供标签预览”，节点仍是每连接独立 `WebviewWindow`（`src-tauri/src/lib.rs` 的 `open_connection` 非 macOS 分支），无标签栏与子 WebView。每节点数据隔离不变：macOS 子 WebView 仍用 `data_store_identifier(partition_id(id))`。
+Windows（0.4.1，`a10465d`…`c741246`）走同一套模型：`TabRegistry`、会话代际、SSH 生命周期、`apply_visibility` 全部复用，`cfg` 门控为 `any(macos, windows)`。差异只在四处：内容区域直接取 `inner_size()`/`scale_factor()`（Windows 没有标题栏遮挡问题，不需要 AppKit）；每节点分区用 `data_directory(app_data_dir/partitions/<id>)`（`data_store_identifier` 在 Windows 不受支持，目录结构与此前每连接窗口一致，已登录节点不用重粘 token）；菜单用跨平台 `tauri::menu`（`CmdOrCtrl+1/T/W/Q`）而非 NSMenu；另有 Windows 专属的系统托盘（`src-tauri/src/tray.rs`，红色 × 只隐藏、左键托盘 `reveal`、菜单「退出」走 `app.exit(0)`）和启动清理（只结束「命令行以 ssh 开头 + 回环转发 + 端口 40000–59999 + 父进程经 `FullyQualifiedErrorId NoProcessFoundForGivenId` 确认不存在」的 `ssh.exe`，状态不确定一律跳过）。`tabs::delete()` 的临时清理 WebView 同样按平台分分区。
+
+Linux：`tabs_api` 三个命令返回“当前平台尚未提供标签预览”，节点仍是每连接独立 `WebviewWindow`（`src-tauri/src/lib.rs` 的 `open_connection` Linux 分支），无标签栏与子 WebView。
 
 ## 节点入口链
 
